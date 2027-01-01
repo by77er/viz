@@ -92,8 +92,8 @@ dedicated tenants run the same code.
   - `ensureStream(tenant)` (new RPC): what an append does before it is accepted, without a
     batch: for the janitor (spec F16) and a map change or a new tenant (review m-4).
   - **Alert** (review m-1): a stream whose registration has not been logged after
-    `registerAlertMs` (60 s) is an error line (`shard <name>: the registration of <tenant>'s
-    stream … has not been logged …`), and `stats()` reports `registering` (streams waiting)
+    `registerAlertMs` (60 s) is a line in the log (`shard.registration`, once, with what the last call
+    met, and once more when it is logged), and `stats()` reports `registering` (streams waiting)
     and `registeringForMs` (the longest wait) with `refusedRegistering` and `registerCalls`.
     The ledger's `logStatus()` reports `registrationsPending` and `pendingSince`.
   - **S5 heals** (review m-7): a registration refused because the ledger has a higher
@@ -1645,8 +1645,8 @@ killed it. `node scripts/mutants.mjs --check`: all 108 patterns apply.
   the same id, a point-in-time restore of the ledger, a log looked for under another cell).
   None is built. Re-registering the same incarnation would not recover (the ledger would
   start it at 0 against the shard's recorded prefix: `not_contiguous` for ever), and starting a
-  fresh incarnation drops the stream's unrecorded rows, a declared loss for an operator to
-  decide. Out of scope, stated in DESIGN §4.3; the code before D61 is stuck the same way.
+  fresh incarnation drops the stream's unrecorded rows, a declared loss (`LedgerChange.lost`) for an
+  operator to decide. Out of scope, stated in DESIGN §4.3; the code before D61 is stuck the same way.
 - **Streams are never retired** (review m-3). A read naming a lost stream, and the janitor,
   create a stream row and a ledger registration; nothing drops a stream. After a pool is
   retired the first query of each tenant that wrote there creates a stream in the retired

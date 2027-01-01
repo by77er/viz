@@ -3,7 +3,7 @@
  * findings as tests, most of them the reviewer's reproductions, adapted to assert what is now true.
  *
  *   - M-4: the release actually in production (main at PR #8: `test/n1/`, storage version 3) upgraded
- *     to this one (3 → 7 in one step), rolled back to in the middle of a staging and of a write ahead,
+ *     to this one (3 → 8 in one step), rolled back to in the middle of a staging and of a write ahead,
  *     and rolled forward again;
  *   - M-1: the publish that commits a re-base in steps does no other re-base work;
  *   - M-3: a commit cut off after its metadata write still releases the tombstones its re-base staged,
@@ -79,7 +79,7 @@ async function metricLog(t: string, rounds: number, after: number): Promise<Ledg
   return l
 }
 
-/** Two cells published by production's release (`test/n1/`, storage 3), then this release installed on that storage (3 → 7). */
+/** Two cells published by production's release (`test/n1/`, storage 3), then this release installed on that storage (3 → 8). */
 async function fromProduction(ts: string[]): Promise<{ cell: string; twin: string; capped: PublisherStub; uncapped: PublisherStub; versions: number[] }> {
   const { cell } = fresh()
   const twin = `${cell}t`
@@ -114,14 +114,14 @@ async function metricsAsTwin(cell: string, twin: string, p: PublisherStub, ts: s
 }
 
 describe('M-4: the release in production (main at PR #8: test/n1/, storage version 3)', () => {
-  it('upgraded to this release (3 → 7); rolled back to in the middle of a staging, it publishes and leaves what was kept; rolled forward, the cell ends as the twin', async () => {
+  it('upgraded to this release (3 → 8); rolled back to in the middle of a staging, it publishes and leaves what was kept; rolled forward, the cell ends as the twin', async () => {
     const { tenant } = fresh()
     const ts = [tenant('pb'), tenant('po')]
     const [big, other] = ts as [string, string]
     await metricLog(big, 8, 2)
     await metricLog(other, 1, 1)
     const { cell, twin, capped, uncapped, versions } = await fromProduction(ts)
-    expect(versions).toEqual([3, 3, 7])
+    expect(versions).toEqual([3, 3, 8])
     await capped.notify(ts)
     for (let i = 0; ; i++) {
       expect(i).toBeLessThan(30)
@@ -132,7 +132,7 @@ describe('M-4: the release in production (main at PR #8: test/n1/, storage versi
     const left = await runInDurableObject(capped, (_i, s) => dumpOf(s))
     expect(left.rows.rebase_stage!.length).toBeGreaterThan(0)
 
-    // Rollback: production's code on storage version 7, mid re-base. New metric units for both tenants.
+    // Rollback: production's code on storage version 8, mid re-base. New metric units for both tenants.
     const old = n1(cell)
     await install(old, left)
     await metricUnit(big, 90)
@@ -145,7 +145,7 @@ describe('M-4: the release in production (main at PR #8: test/n1/, storage versi
     }
     const after = await runInDurableObject(old, (_i, s) => dumpOf(s))
     expect(keptRows(after)).toEqual(keptRows(left))
-    expect(after.rows.viz_schema![0]).toMatchObject({ version: 7, compat: 1 })
+    expect(after.rows.viz_schema![0]).toMatchObject({ version: 8, compat: 1 })
 
     // Rolled forward.
     await install(capped, after)

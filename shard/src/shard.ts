@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import { SHARD_NAME, TENANT_ID } from '../../contracts/ledger'
 import type { Ledger } from '../../ledger/src/ledger'
+import { type Fault, PlainError, fault, iso, say } from '../../contracts/say'
 import { type SchemaSpec, type SchemaTooNew, SchemaTooNewError, columnsOf, openSchema, refusalOf } from '../../contracts/schema'
 import { SeriesWindow, UnreadableSketch } from './sketch'
 import {
@@ -703,7 +704,8 @@ interface Registration {
   /** The first of the errors in a row up to now; null after an answer. */
   failingSince: number | null
   inFlight: Promise<boolean> | null
-  lastError: string | null
+  /** What the last call ended with, if the ledger did not answer. */
+  fault: Fault | null
   reported: boolean
 }
 
@@ -714,7 +716,7 @@ const FAILING = 2
 type Turn = typeof ANSWERED | typeof NEW | typeof FAILING
 
 /** No answer in time, as opposed to one that says no. */
-class Silence extends Error {}
+class Silence extends PlainError {}
 
 /** `p`, or a rejection (`Silence`) after `ms`; the timer never outlives the call. */
 async function within<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
@@ -894,7 +896,7 @@ export class Shard extends DurableObject<ShardEnv> {
         // an empty window, which would loosen its limit (COMPATIBILITY.md §3.2).
         if (!(e instanceof UnreadableSketch)) throw e
         this.unreadableWindows.add(tenant)
-        console.error(`shard: series window of ${tenant} is unreadable: ${e.message}`)
+        say('shard.window', { shard: this.ctx.id.name, tenant, ...fault(e) })
       }
     }
   }
@@ -1934,7 +1936,7 @@ export class Shard extends DurableObject<ShardEnv> {
   // ───────────────────────────── registration (D61) ─────────────────────────────
 
   private newRegistration(incarnation: number, now: number): Registration {
-    return { incarnation, since: now, attempts: 0, asked: null, at: now, failingSince: null, inFlight: null, lastError: null, reported: false }
+    return { incarnation, since: now, attempts: 0, asked: null, at: now, failingSince: null, inFlight: null, fault: null, reported: false }
   }
 
   /** The registration schedule of this stream's incarnation. */
@@ -1998,10 +2000,10 @@ export class Shard extends DurableObject<ShardEnv> {
         const answer = await within(ledger.registerStream({ shard: name, incarnation: r.incarnation }), patience, `the ledger of ${tenant}`)
         // A ledger of a release before D61 sends no `logged`: not logged (contracts/ledger.ts).
         logged = answer.logged === true
-        r.lastError = logged ? null : 'registered, not yet logged'
+        r.fault = null
       } catch (e) {
         failed = true
-        r.lastError = (e instanceof Error ? e.message : String(e)).slice(0, 300)
+        r.fault = fault(e)
         // Only a ledger that said no may have a higher incarnation; one that said nothing is not asked a second thing.
         if (!(e instanceof Silence)) await this.lowerThanLedger(tenant, r, ledger)
       }
@@ -2031,7 +2033,10 @@ export class Shard extends DurableObject<ShardEnv> {
       this.ctx.storage.sql.exec(`UPDATE stream SET registered = ? WHERE tenant = ? AND incarnation = ?`, incarnation, tenant, incarnation)
       s.registered = true
     }
-    if (this.regs.get(tenant)?.incarnation === incarnation) this.regs.delete(tenant)
+    const r = this.regs.get(tenant)
+    if (r?.incarnation !== incarnation) return
+    this.regs.delete(tenant)
+    if (r.reported) say('shard.registration', { state: 'over', since: iso(r.since), shard: this.ctx.id.name, tenant, incarnation, calls: r.attempts })
   }
 
   /**
@@ -2048,10 +2053,9 @@ export class Shard extends DurableObject<ShardEnv> {
     if (!r.reported && now - r.since >= this.cfg.registerAlertMs && this.regs.get(tenant) === r) {
       r.reported = true
       const s = this.streams.get(tenant)
-      console.error(
-        `shard ${this.ctx.id.name ?? ''}: the registration of ${tenant}'s stream ${r.incarnation} has not been logged by its ledger after ${Math.round((now - r.since) / 1000)} s ` +
-          `(${r.attempts} calls; last: ${r.lastError ?? 'none'}); ${s && s.nextSeq > 1 ? 'it keeps accepting (it holds rows from before D61)' : 'its writes are refused until it is'}`,
-      )
+      // Its writes are refused until it is logged, unless it holds rows from before D61: then it keeps accepting.
+      const refusing = !(s && s.nextSeq > 1)
+      say('shard.registration', { state: 'starts', since: iso(r.since), shard: this.ctx.id.name, tenant, incarnation: r.incarnation, calls: r.attempts, refusing, ...r.fault })
     }
   }
 
@@ -2078,7 +2082,8 @@ export class Shard extends DurableObject<ShardEnv> {
     if (this.streams.get(tenant) !== s || s.registered || s.incarnation !== r.incarnation || s.nextSeq !== 1 || this.group.some((p) => p.req.tenant === tenant)) return
     const fresh = theirs + 1
     this.ctx.storage.sql.exec(`UPDATE stream SET incarnation = ?, registered = 0 WHERE tenant = ? AND incarnation = ?`, fresh, tenant, s.incarnation)
-    console.error(`shard ${name}: ${tenant}'s new stream ${s.incarnation} is below the ledger's ${theirs} (a clock that stepped back across a storage loss: spec S5); it holds nothing acknowledged, so it starts again as ${fresh}`)
+    // A clock that stepped back across a storage loss (spec S5); nothing acknowledged is lost by it.
+    say('shard.stream_restarted', { shard: name, tenant, incarnation: s.incarnation, ledger: theirs, next: fresh })
     s.incarnation = fresh
     this.regs.set(tenant, this.newRegistration(fresh, Date.now()))
   }

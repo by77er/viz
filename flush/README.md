@@ -80,6 +80,7 @@ Every answer is handled explicitly:
 | `addUnit` → `incarnation_mismatch`, ledger's incarnation is **lower** | `ledger.registerStream` with the shard's incarnation, then `addUnit` once more; a second mismatch stops with `incarnation_mismatch` |
 | `addUnit` → `incarnation_mismatch`, ledger's incarnation is **higher** | stop: `stale_incarnation` (the shard reported an old stream; registering it would be refused) |
 | `addUnit` → `invalid` | stop: `invalid_unit`, with the ledger's reason |
+| `addUnit` → `full` | stop: `ledger_full`, with the size of the ledger's state and its limit. The rows stay in the shard and are read from there; the run is retried, and after its last retry the sweep brings it back every hour, until merges or retention have made room |
 | `readSegment` → null, the stream now another incarnation | stop: `shard_incarnation_changed` (F12) |
 | `recorded` → `incarnation_mismatch` | stop: `shard_incarnation_changed` |
 | `recorded` → `not_contiguous` | stop: `shard_not_contiguous` |
@@ -141,7 +142,8 @@ Nobody calls `flushTenant` by hand any more (tests still may).
    dead-letter queue, whose consumer (`consumeDeadLetters`) writes the whole batch to R2 as
    **one** object, `{cell}/dead-letters/{queue}/{time}-{first id}.json` =
    `{"v":2,"letters":[…]}` (format `r2.dead-letters` v2; review R-12: one PUT per invocation,
-   never one per message), logs an error per message, and acknowledges them; if the write
+   never one per message), logs a line per message (`dead_letter`, with the object's key and, of the
+   message, only its tenant and shard), and acknowledges them; if the write
    fails, every message of the batch is retried, none acknowledged. `listDeadLetters` reads
    both versions (v1 was one letter per object, no `v`) and refuses an unknown one by name. A
    version-1 message that is not a `{tenant, shard}` at all is written there at once, all
@@ -340,7 +342,8 @@ with which incarnation, what it learns from a refusal, its cap of three refusals
 - **spec F6 liveness** (`LIVE_R2_teeth_no_read_trigger`, 6 steps): registered and logged, two
   appends, the shard loses its storage, nothing more is written: the first attempt is refused,
   the shard holds a fresh incarnation that the ledger already names, the second attempt
-  completes (without the two batches: the declared loss), later queries in one attempt, and the
+  completes (without the two batches: the declared loss, `LedgerChange.lost`), later queries in one
+  attempt, and the
   fresh stream takes writes once logged.
 
 Mutants of the shard and the ledger that these tests kill are listed in `shard/README.md` and

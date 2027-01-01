@@ -14,7 +14,7 @@ larger, sorted files (`design/DESIGN.md` §5.2). Stateless; the ledger is the on
 | `test/signals.test.ts` | 10 tests: compaction of `spans`, `trace_index` and `logs` (open hour, closed day, an engine without the merge) and D30's cases for those tables |
 | `test/golden.test.ts`, `test/golden/` | 6 tests: golden files of the output key (metric and signal shapes) and the inputs record, and the record's reader (a spans output's inputs are of its own hour) |
 | `test/workflow.test.ts` | 1 test: the Workflow run under `introspectWorkflowInstance` |
-| `test/failed.test.ts` | 37 tests: the notes of failed merges (9), merges that fail against the real `Shard`, `Ledger` and flush (12), and days of runs over a pretend lake (16) (D113) |
+| `test/failed.test.ts` | 38 tests: the notes of failed merges (9), merges that fail against the real `Shard`, `Ledger` and flush (13), and days of runs over a pretend lake (16) (D113) |
 | `test/lake.ts` | The pretend lake: a ledger, a bucket and an engine in memory, for tests of very many files or runs |
 | `test/footer.test.ts`, `test/files.ts` | 3 tests: `held` reads what hyparquet reads from the same files, every table, one row group or several; unknown fields are passed over; 3,000 broken footers end in an error or in numbers (D113) |
 | `src/price.ts` | What a merge is priced by: `PRICES` per value and MiB, `readPrices` (the footers of the files it would take), `KeptPrices` (kept from run to run), `FooterReads` (how many a run may read), and the guess they are chosen by first (`modelledCpuMs`) (D82, D113) |
@@ -116,6 +116,8 @@ large for queue invocations; nothing starts it yet.
 with a `MergeError` when the merge it had started throws: which merge, and what it was doing (`read`,
 `merge`, `write` or `swap`). `compactTenant` turns both into an `error` step and goes on:
 
+- **A file that is not in R2** (`missing`) is that file's failure alone: it is noted by itself (a metric
+  file with its pair), and what it was to be merged with goes on in the next run.
 - **The kind ends, the run does not.** The kind of table (`metric`, `spans`, `trace_index`, `logs`) is not
   looked at again in this run; the others are. The price of the failed merge is charged. A conflict on
   the same inputs for the second time in a run is an error (`conflict`), so two merges that refuse each
@@ -146,8 +148,9 @@ with a `MergeError` when the merge it had started throws: which merge, and what 
 The memory is the caller's. The maintenance run keeps it in KV (`stack/README.md`); without it, as in the
 `Compact` RPC and the Workflow, every call starts knowing nothing.
 
-An exception's message may quote a tenant's data (the engine names what it could not read), so a log
-line takes `reason`, `at` and `errorName`, never `detail`.
+An exception's message may quote a tenant's data (the engine names what it could not read), so what may be
+logged of it is in `fault` (`contracts/say.ts`). The `detail` of every other reason is made of names and
+counts and may be logged. The maintenance run's lines are listed in `stack/README.md`, "What it logs".
 
 ## Spans, trace_index and logs (2026-11-19, design/DECISIONS.md D68)
 

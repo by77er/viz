@@ -41,8 +41,8 @@ a field left out included (D63; its tests run this file's `parseRetention`).
 |---|---|
 | absent | the default policy, 30 days. The default IS the policy of a tenant that has none |
 | version 1 with `metric_samples_days` a positive safe integer | that policy |
-| anything else: not JSON, not an object, a `v` other than 1, `metric_samples_days` missing, 0, negative, fractional or a string | **refused**: nothing is expired for this tenant, the result carries `refused: <reason>`, and an error is logged. Never the default, which could be shorter than what the tenant asked for (review R-1) |
-| readable, but `trace_days` or `log_days` present and not a positive safe integer (0, negative, fractional, a string, null) | **that signal refused**: `parseRetention` gives it as null with the reason in `unreadable`; its tables expire nothing (no ledger request is made for them), the metric tables and the other signal expire as usual, the result carries `refused: <reason>: <tables> not expired` with `beforeDay` set, and an error is logged. Never the default, for R-1's reason |
+| anything else: not JSON, not an object, a `v` other than 1, `metric_samples_days` missing, 0, negative, fractional or a string | **refused**: nothing is expired for this tenant, the result carries `refused: <reason>`, and the maintenance run logs it when it starts and when it is over (`retention.unreadable`). Never the default, which could be shorter than what the tenant asked for (review R-1) |
+| readable, but `trace_days` or `log_days` present and not a positive safe integer (0, negative, fractional, a string, null) | **that signal refused**: `parseRetention` gives it as null with the reason in `unreadable`; its tables expire nothing (no ledger request is made for them), the metric tables and the other signal expire as usual, the result carries `refused: <reason>: <tables> not expired` with `beforeDay` set, and it is logged as above, with the tables that are kept. Never the default, for R-1's reason |
 
 With a policy of N days it calls **one** `ledger.expire({ tables: [samples, series], beforeDay })`,
 `beforeDay` = the UTC day of `now − N days` (`retentionCutoffDay`; a policy reaching before
@@ -59,15 +59,16 @@ file goes by its own `day` (a span file's start day, a fragment file's first sta
 with none of these files removes nothing and uses no version, so a tenant that sends no spans or
 logs sees no change in its log. A ledger that refuses the request (a release before these
 tables answers `unknown table`) costs the metric expiry nothing: the result's `signals` entry
-carries the error, it is logged, and the next run tries again. `ExpireResult.signals` lists
+carries the error, it is logged (`expiry.failed`), and the next run tries again. `ExpireResult.signals` lists
 each request with its cutoff, `keepDays` and how many files it removed; a signal whose field
 cannot be read makes no request and has no entry. `stack/` makes the tenant due from each entry's
 `keepDays` and its tables' oldest day, and within the hour for an entry with an `error` (D89; before
 it, from the metric `keepDays` only, so an idle tenant's spans and logs waited for its metrics, or for
 ever without metric files).
 
-A refusal is visible in three places: the error log of the run; `stack/`'s maintenance marker
-(`retention: <reason>`), which the hourly cron lists and logs every hour; and the run is due
+A refusal is visible in three places: the log, when it starts and when it is over; `stack/`'s maintenance
+marker (`retention: <reason>`), which the hourly cron counts in its line and for which its invocation is
+marked failed; and the run is due
 again within the hour, so a fixed record is applied within the hour (`stack/src/maintain.ts`).
 A signal refused alone is reported the same way (`refused` is set), so `refused` no longer always
 means that nothing was expired: `beforeDay` is null only when the whole record was refused.

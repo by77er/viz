@@ -7787,13 +7787,18 @@ entry records what keeps them going when a part of them fails.
 8. **A merge that may take long is noted before it starts**: one priced at 4 s or more (half of the most), and every merge of a
    batch that was delivered before. The note is one of a failed merge with the reason `started`, and is
    removed when the merge ends. If it ends the invocation instead, the note is what the next runs know:
-   its files rest as after any failure (point 2), and once the note is five minutes old its reason reads
-   `cut_off`. Two KV writes (US$0.00001) for each such merge.
-9. **A merge that failed or was cut off is said**, in one line at error level: tenant, kind, reason, the part of
-   the merge and the class of the exception, how many files, how often they have failed, how many merges
-   of the kind in a row. Never an exception's text, a key or anything else that may quote what a tenant sent.
-   viz-ingest keeps the logs of one invocation in a hundred (`head_sampling_rate`), and this does not
-   change that: a single failure is mostly not found in Workers Logs, and the note in KV is the lasting trace.
+   its files rest as after any failure (point 2), and once the note is five minutes old one line says that
+   the merge was cut off (`cut_off`). Two KV writes (US$0.00001) for each such merge.
+9. **What goes wrong is said, once.** The data path logs through one function (`contracts/say.ts`): one
+   JSON object a line, made of names that viz gives, counts, times and words from closed lists. Nothing
+   that a tenant sent is in a line, and so no text of an exception, which can quote it: only its class and
+   where it was thrown. A run (a flush of a stream, a maintenance run, the hourly cron) has one line every
+   time, whatever came of it. A failure that lasts has a line when it starts, when it changes and when it is
+   over; what was last said is kept where it survives the invocation: a table `trouble` in the ledger's and
+   the publisher's storage, the maintenance marker, the note of failed merges. The events are listed in
+   `stack/README.md`, "What it logs". viz-ingest keeps the logs of one invocation in a hundred
+   (`head_sampling_rate`), and this does not change that: a single line is mostly not found in Workers Logs,
+   and what a component remembers of a failure is the lasting trace.
 10. **A merge is bounded by the memory it takes.** An isolate has 128 MB, and a merge's inputs and output are in
    it twice, in WebAssembly memory, which never shrinks, and as fetched and written. So (a) the engine merges both
    metric tables as streams: of each input about a page of each column is decoded, and labels, which are most
@@ -7815,6 +7820,11 @@ entry records what keeps them going when a part of them fails.
    US$0.0004 (modelled, at US$4.50 a million writes and US$0.02 a million ms). A large tenant's closed day has up to twice as many files
    (`compact/README.md`, "Known risks", with what that means for a query that cannot be split).
    A price (point 6) also counts long strings that a file holds once for many rows, by the rows that have them.
+11. **What a shard lost with its storage is declared.** A new incarnation of a stream that replaces another
+   means that the shard lost rows it had acknowledged. The ledger's change that registers it carries
+   `lost`: the old incarnation, the last sequence number admitted of it, and the newest time in its files;
+   and one line says the same. It bounds what is gone (rows sent after that time that had not reached
+   files) and does not count it: nobody else knew those rows.
 
 **Alternatives.**
 
@@ -7870,6 +7880,19 @@ entry records what keeps them going when a part of them fails.
 - *The queue one message at a time (`max_batch_size: 1`).* Then a kill costs one tenant a delivery, but every
   tenant's run pays an invocation, and the merge that kills is still tried again as it was.
 
+- *A line for every retry.* The publisher and a stuck ledger retry every minute: 1,440 lines a day say what
+  two do, and the line that matters is lost among them.
+- *The texts of exceptions, with known names removed.* The engine and R2 name what they could not read; a
+  filter that must know every way a label value can be quoted fails open.
+- *A typed list of all events in `contracts/`.* Every new line would be a change of a contract that nothing
+  reads yet.
+- *What was last said in memory only.* A Durable Object is evicted between two alarms a minute apart, and
+  would say the same again each time. (The shard keeps it in memory all the same: it says so of a
+  registration, which is over within minutes, and a write to its storage is on the path of an append.)
+- *The exact time up to which a lost shard's rows are in files.* The segment's seal time would give it, but
+  is not part of the flush unit that the ledger is told of; the newest time in the files is, though it is
+  the senders' clocks'.
+
 **Why.** One merge must not decide whether a tenant's other tables are merged, and a merge that cannot
 succeed must not be paid for again and again. Naming the files by content, instead of counting
 failures per table, is what lets new data go on: the files of a failed merge are immutable, so the note
@@ -7880,11 +7903,16 @@ A price that is far too low for some data ends invocations, one that is far too 
 and rows and bytes gave both. The count of deliveries is the one trace that a stopped invocation always
 leaves, and a note written beforehand the only one that names the merge.
 
+Something nobody waits for is noticed only if it says so itself. A line for each failure while it lasts
+would be paid for and not read; one when it starts and one when it ends can be alerted on as they are.
+
 **Would change if.** KV's writes for this show in the bill (one or two per failed merge, US$5 a
 million, hours apart once a merge keeps failing); or the ledger
 gets another reason to keep facts about files that readers do not see; or merges move to an invocation
 of their own for their size (a Container, §5.2 of `DESIGN.md`), where the order no longer matters; or the
-engine's merge changes, which makes S28's part 1 due again; or a Worker can read the CPU it has used.
+engine's merge changes, which makes S28's part 1 due again; or a Worker can read the CPU it has used; or
+viz monitors itself (`design/SELF-MONITORING.md`), and these lines become metrics and alerts of a tenant
+of its own.
 
 ## D114. The record of a key says when its secret ends, control writes each KV name on its own, and what a request may contain and a tenant keeps has stated limits
 

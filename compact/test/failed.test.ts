@@ -146,7 +146,8 @@ describe('what is remembered of failed merges', () => {
     // Another table's files are another table's.
     m.add('logs', ['a3', 'b3'], 'row_count', T0)
     expect(m.filesOf('spans')).toEqual(new Set(['a1', 'a2', 'a3', 'a4']))
-    expect(m.refresh('spans', new Set(['a2']), T0)).toEqual([])
+    // The merge that is over is told to whoever said that it failed.
+    expect(m.refresh('spans', new Set(['a2']), T0)).toMatchObject([{ what: 'over', merge: { files: ['a3', 'a4'], times: 1 } }])
     expect(m.all.map((f) => [f.kind, f.files])).toEqual([['spans', ['a2']], ['logs', ['a3', 'b3']]])
   })
 
@@ -158,15 +159,15 @@ describe('what is remembered of failed merges', () => {
     // Tried again, and the invocation ends under it: nobody says so. Five minutes later it is known.
     m.add('spans', files, 'started', T0 + HOUR)
     expect(m.refresh('spans', new Set(files), T0 + HOUR + 4 * MIN)).toEqual([])
-    expect(m.refresh('spans', new Set(files), T0 + HOUR + 5 * MIN)).toMatchObject([{ times: 2, files, reason: 'cut_off' }])
+    expect(m.refresh('spans', new Set(files), T0 + HOUR + 5 * MIN)).toMatchObject([{ what: 'cut_off', merge: { times: 2, files, reason: 'cut_off' } }])
     expect(m.refresh('spans', new Set(files), T0 + HOUR + 6 * MIN)).toEqual([])
     expect(m.nextAt(T0 + HOUR)).toBe(T0 + 2 * HOUR)
     expect(m.add('spans', ['a1'], 'started', T0 + 2 * HOUR)).toMatchObject({ times: 3 })
     // One that did end, by a run whose note of it was lost: its files are no longer live.
-    expect(m.refresh('spans', new Set(['a2']), T0 + 3 * HOUR)).toEqual([])
+    expect(m.refresh('spans', new Set(['a2']), T0 + 3 * HOUR)).toMatchObject([{ what: 'over', merge: { files: ['a1'], times: 2 } }])
     // One that merged is not held against its files, nor one that lost a race.
     m.add('logs', ['b1', 'b2'], 'started', T0)
-    m.end('logs', ['b1', 'b2'])
+    expect(m.end('logs', ['b1', 'b2'])).toEqual([])
     expect(m.all.map((f) => [f.kind, f.files, f.times])).toEqual([['spans', ['a2'], 2]])
   })
 
@@ -290,7 +291,7 @@ describe('a merge that fails costs only itself', () => {
     for (const [at, errorName, e, eng] of cases) {
       await expect(compactStep(e, eng, t.name, { now: QUIET }), at).rejects.toMatchObject({ name: 'MergeError', at, job: { day: '2026-11-18' } })
       const run = await compactTenant(e, eng, t.name, { now: QUIET, maxSteps: 1 })
-      expect(run.steps, at).toMatchObject([{ status: 'error', reason: 'exception', at, errorName }])
+      expect(run.steps, at).toMatchObject([{ status: 'error', reason: 'exception', at, fault: { error: errorName } }])
       expect(await t.files('metric_samples'), at).toEqual(live)
     }
     // The last of them again, with room for the other tables' merges.
@@ -302,6 +303,28 @@ describe('a merge that fails costs only itself', () => {
     const t = tenant('noplan')
     const LEDGER = new Proxy(env.LEDGER, { get: (x, p) => (p === 'get' ? () => ({ plan: async () => { throw new Error('injected: ledger down') } }) : (Reflect.get(x, p) as (...a: unknown[]) => unknown).bind(x)) })
     await expect(compactTenant({ ...env, LEDGER }, engine, t.name, { now: QUIET })).rejects.toThrow('ledger down')
+  })
+
+  it('a file the ledger lists that is not in R2 rests alone: what it was to be merged with goes on at once', async () => {
+    const t = tenant('gone')
+    await t.flush('metrics', 4)
+    await t.flush('logs', 4)
+    // One of a pair of metric files and a log file.
+    const [series, logs] = [await t.files('metric_series'), await t.files('logs')].map((files) => files.map((f) => f.key)) as [string[], string[]]
+    const samples = (await t.files('metric_samples')).map((f) => contentHash(f.key))
+    await env.BUCKET.delete([series[1]!, logs[2]!])
+    const failed = new FailedMerges()
+    const run = await compactTenant(env, engine, t.name, { now: QUIET, failed })
+    expect(told(run)).toEqual(['metric:error(missing)', 'logs:error(missing)', 'idle'])
+    expect(run.steps.slice(0, 2)).toMatchObject([series[1]!, logs[2]!].map((key) => ({ key, detail: `compact: read: the ledger lists ${key} but it is not in R2` })))
+    // Noted are that file, and the pair the other is of, by its samples.
+    // A file that failed alone is set aside: a day.
+    expect(failed.aside).toMatchObject([{ kind: 'metric', files: [samples[1]] }, { kind: 'logs', files: [contentHash(logs[2]!)] }])
+    expect(told(await compactTenant(env, engine, t.name, { now: QUIET + MIN, failed }))).toEqual(['metric:merged', 'logs:merged', 'idle'])
+    // The other two on one side of it are merged; the one on the other side waits for company, as no merge jumps over it.
+    const left = async (table: 'metric_series' | 'logs') => (await t.files(table)).filter((f) => f.level === 0).map((f) => f.key)
+    expect(await left('metric_series')).toEqual(series.slice(0, 2))
+    expect(await left('logs')).toEqual(logs.slice(2))
   })
 
   it('a swap the ledger refuses twice for the same files is a failure, not a loop', async () => {

@@ -50,6 +50,7 @@ import {
   type Watermark,
   dataKeyPrefix,
 } from '../../contracts/ledger'
+import { type Fields, PlainError, TROUBLE_TABLE, fault, iso, say, sayTurn } from '../../contracts/say'
 import { type SchemaSpec, type SchemaTooNew, SchemaTooNewError, columnsOf, openSchema, refusalOf } from '../../contracts/schema'
 
 /**
@@ -122,6 +123,8 @@ interface StoredStream {
   incarnation: number
   watermark: number
   previousIncarnation: number | null
+  /** The newest time in its files (milliseconds); null if it has none, or an older release admitted them. */
+  through: number | null
 }
 
 /** A `LedgerChange` of kind `base`: the whole state at `version`. */
@@ -217,6 +220,8 @@ export const DRAIN_DELAY_MS = 200
 /** A failed drain is retried after this, doubling up to `DRAIN_RETRY_MAX_MS`. */
 const DRAIN_RETRY_MS = 1_000
 const DRAIN_RETRY_MAX_MS = 60_000
+/** Failed writes are said from this many in a row on: single ones happen, and the next try is a second or two away. */
+const FAILURES_SAID = 3
 /** At most this many segments per alarm; then the alarm is set again. */
 const SEGMENTS_PER_ALARM = 16
 /**
@@ -336,6 +341,17 @@ export const LEDGER_SCHEMA: SchemaSpec = {
           key TEXT PRIMARY KEY, absent INTEGER NOT NULL, tbl TEXT, day TEXT, bytes INTEGER, rows INTEGER, min_ts INTEGER, max_ts INTEGER,
           level INTEGER, idx TEXT, u_shard TEXT, u_inc INTEGER, u_lo INTEGER, u_hi INTEGER, prec INTEGER, prec_lo INTEGER)`)
     },
+  }, {
+    // ADDITIVE (readableFrom 2): a release that knows only version 3 leaves both alone. The units it
+    // admits do not move `stream.through`, which is then low: a stream that is lost after that is
+    // declared lost from an earlier time than it was, never from a later one.
+    version: 4,
+    name: 'the newest time in a stream\'s files (stream.through); what was last said of failures that last (trouble)',
+    readableFrom: 2,
+    up: (sql) => {
+      if (!columnsOf(sql, 'stream').has('through')) sql.exec(`ALTER TABLE stream ADD COLUMN through INTEGER`)
+      sql.exec(TROUBLE_TABLE)
+    },
   }],
 }
 
@@ -389,6 +405,8 @@ type MetaKey = 'incarnation' | 'version' | 'log_format' | 'seg_first' | 'seg_las
 const LOG_FORMAT_SEGMENTS = 2
 
 type Row = Record<string, SqlStorageValue>
+
+const newest = (files: readonly FileEntry[]): number => Math.max(0, ...files.map((f) => f.maxTs))
 
 const isCount = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
 
@@ -475,8 +493,11 @@ interface PendingSegment {
   checkpoint: { version: number; body: string } | null
 }
 
-/** An existing log object with other bytes, or a recorded segment whose rows are gone: never overwritten, never guessed around. */
-class LogFault extends Error {}
+/**
+ * An existing log object with other bytes, or a recorded segment whose rows are gone: never overwritten, never guessed around.
+ * Its text names the ledger's own objects and what is wrong with them, and may be logged.
+ */
+class LogFault extends PlainError {}
 /** The outbox does not continue the written log: something other than this drain logged (or lost) changes in between. */
 class LogDiscontinuity extends LogFault {}
 
@@ -560,7 +581,8 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
       if (this.meta('starting') !== 1) {
         // A version row and no incarnation: not new, not ours to guess about. Refuse.
         this.corrupt = 'storage has a schema version but no ledger incarnation; refusing to rebuild over it'
-        console.error(`ledger ${this.tenant}: ${this.corrupt}`)
+        // Said each time the object starts: nothing is written to such storage, not even that.
+        say('ledger.unusable', { tenant: this.tenant, text: this.corrupt })
         return
       }
       this.needsStart = 'r2'
@@ -571,6 +593,11 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
       return
     }
     if (this.hasPending() && this.alarmAt === null) this.setAlarmAt(Date.now())
+  }
+
+  /** Say once that something of this ledger starts to fail, fails otherwise, or works (`wrong` null), however often it is met (`sayTurn`). */
+  private told(subject: 'start' | 'log' | 'checkpoint' | 'full', wrong: unknown, fields: Fields = {}): void {
+    sayTurn(this.ctx.storage.sql, `ledger.${subject}`, subject, wrong, { tenant: this.tenant, ...fields })
   }
 
   private isEmpty(): boolean {
@@ -611,6 +638,7 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
       incarnation: r.incarnation as number,
       watermark: r.watermark as number,
       previousIncarnation: r.prev_incarnation as number | null,
+      through: r.through as number | null,
     }
   }
 
@@ -694,7 +722,7 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
     added: LiveFile[],
     removed: { key: string; table: LedgerTable }[],
     watermark?: Watermark,
-    unit?: { seqLo: number; seqHi: number },
+    more: Pick<LedgerChange, 'unit' | 'lost'> = {},
   ): number {
     const sql = this.ctx.storage.sql
     const version = this.version() + 1
@@ -702,7 +730,7 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
     const change: LedgerChange = { ledgerIncarnation: this.ledgerIncarnation(), version, at: Date.now(), kind, added, removed: removed.map((r) => r.key) }
     if (removed.length > 0) change.removedFiles = removed.map((r) => ({ key: r.key, table: r.table })) as LedgerChange['removedFiles'] // any LedgerTable: see the contract's note on `removedFiles`
     if (watermark) change.watermark = watermark
-    if (unit) change.unit = unit
+    Object.assign(change, more)
     sql.exec(`INSERT INTO outbox (version, body) VALUES (?, ?)`, version, JSON.stringify(change))
     // A checkpoint in progress follows every version, or is abandoned (a release that does not
     // know it changed files without telling it: `ckpt.tracked` stops here).
@@ -799,7 +827,7 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
     if (!mode || this.starting) return
     this.starting = this.startIncarnation(mode)
     this.starting.then(
-      () => {
+      (r) => {
         this.needsStart = null
         this.starting = null
         this.lastError = null
@@ -807,6 +835,10 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
         this.failures = 0
         this.retryNotBefore = 0
         if (this.hasPending()) this.scheduleDrain(0)
+        this.told('start', null)
+        this.told('log', null)
+        // Not a new tenant: this object lost its storage, or its log could not go on. Everything logged is back.
+        if (r.from !== 'empty') say('ledger.restarted', { tenant: this.tenant, from: r.from, incarnation: r.ledgerIncarnation, version: r.version, files: r.files, streams: r.streams, ms: r.ms })
       },
       (e: unknown) => {
         this.starting = null
@@ -816,9 +848,9 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
         // object, a missing log while data exists) is stuck until someone repairs R2; a failed
         // read is only retried.
         if (e instanceof LogFault) this.stuck = `${this.lastError}; operator: repair R2`
-        console.error(`ledger ${this.tenant}: could not start an incarnation: ${this.lastError}`)
         // Try again even if nobody asks.
         this.setAlarmAt(Date.now() + START_RETRY_MS)
+        this.told('start', e)
       },
     )
   }
@@ -844,6 +876,11 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
     }
     const version = this.ctx.storage.transactionSync(() => this.register(ref, known))
     this.afterCommit()
+    if (known) {
+      // The shard lost its storage, and what it held that was not in files yet (`LedgerChange.lost`, which this change carries).
+      const { incarnation, watermark: seq, through } = known
+      say('stream.lost', { tenant: this.tenant, shard: ref.shard, incarnation, next: ref.incarnation, seq, through: through === null ? null : iso(through), until: iso(Date.now()) })
+    }
     // Only committed: its change is in the outbox until a segment holding it is written.
     return { version, previousIncarnation: known?.incarnation ?? null, logged: false }
   }
@@ -906,10 +943,11 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
     this.ctx.storage.sql.exec(
       `INSERT INTO stream (shard, incarnation, watermark, logged, prev_incarnation) VALUES (?, ?, 0, 0, ?)
        ON CONFLICT (shard) DO UPDATE SET incarnation = excluded.incarnation, watermark = 0, logged = 0,
-         prev_incarnation = excluded.prev_incarnation`,
+         prev_incarnation = excluded.prev_incarnation, through = NULL`,
       ref.shard, ref.incarnation, known?.incarnation ?? null,
     )
-    return this.record('register_stream', [], [], { shard: ref.shard, incarnation: ref.incarnation, seq: 0 })
+    const lost = known ? { lost: { incarnation: known.incarnation, seq: known.watermark, through: known.through } } : {}
+    return this.record('register_stream', [], [], { shard: ref.shard, incarnation: ref.incarnation, seq: 0 }, lost)
   }
 
   async addUnit(unit: FlushUnit): Promise<AddUnitResult> {
@@ -954,7 +992,7 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
     const adding = unit.files.reduce((n, f) => n + entryBytes(f), 0)
     const stateBytes = this.meta('state_bytes') ?? 0
     if (stateBytes + adding > this.stateMaxBytes) {
-      console.error(`ledger ${this.tenant}: full: ${stateBytes} + ${adding} bytes of state would exceed ${this.stateMaxBytes}; unit ${unit.shard} ${unit.seqLo}..${unit.seqHi} refused`)
+      this.told('full', 'full', { stateBytes, limitBytes: this.stateMaxBytes })
       return { status: 'full', stateBytes, limitBytes: this.stateMaxBytes }
     }
 
@@ -967,12 +1005,14 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
       const listed = unit.files.map((f, i) => asListed(f, v * PRECEDENCE_PER_VERSION + i, v * PRECEDENCE_PER_VERSION + i))
       const tracking = this.tracking()
       for (const f of listed) this.insertFile(f, ref, tracking)
-      this.ctx.storage.sql.exec(`UPDATE stream SET watermark = ? WHERE shard = ?`, unit.seqHi, unit.shard)
-      const recorded = this.record('add_unit', listed, [], { shard: unit.shard, incarnation: unit.incarnation, seq: unit.seqHi }, { seqLo: unit.seqLo, seqHi: unit.seqHi })
+      this.ctx.storage.sql.exec(`UPDATE stream SET watermark = ?, through = MAX(COALESCE(through, 0), ?) WHERE shard = ?`, unit.seqHi, newest(unit.files), unit.shard)
+      const recorded = this.record('add_unit', listed, [], { shard: unit.shard, incarnation: unit.incarnation, seq: unit.seqHi }, { unit: { seqLo: unit.seqLo, seqHi: unit.seqHi } })
       if (recorded !== v) throw new Error('ledger: version moved inside a transaction')
       return recorded
     })
     this.afterCommit()
+    // Below the limit by a margin: units of different sizes would else have it full and not full by turns.
+    if (stateBytes + adding <= this.stateMaxBytes * 0.95) this.told('full', null)
     return { status: 'ok', version, watermark: unit.seqHi }
   }
 
@@ -1187,9 +1227,7 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
       const written = await this.drainSerial(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)
       // A drain that worked ends any backoff, as one by the alarm does: the log writes again,
       // so the next commits are logged at the usual delay, not when an old backoff runs out.
-      this.failures = 0
-      this.retryNotBefore = 0
-      this.stuck = null
+      this.logWrites()
       return { written }
     } catch (e) {
       if (e instanceof LogFault) await this.noteStuck(e)
@@ -1210,13 +1248,20 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
     const foreign = await this.foreignLayout()
     if (e instanceof LogDiscontinuity && foreign !== '' && !this.needsStart) {
       this.lastError = `${e.message}${foreign}; restarting the incarnation from SQLite`
-      console.error(`ledger ${this.tenant}: ${this.lastError}`)
       this.needsStart = 'sqlite'
       this.beginStart()
       return
     }
     this.stuck = `${e.message}${foreign}; operator: repair R2 or call restartFromSqlite()`
-    console.error(`ledger ${this.tenant}: log stuck, drain stopped: ${this.stuck}`)
+    this.told('log', e, { text: this.stuck })
+  }
+
+  /** A drain came to its end: whatever kept the log from being written is over. */
+  private logWrites(): void {
+    this.failures = 0
+    this.retryNotBefore = 0
+    this.stuck = null
+    this.told('log', null)
   }
 
   private drainSerial(maxSegments: number, maxParts: number): Promise<number> {
@@ -1243,19 +1288,17 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
   private async drainWithBackoff(maxSegments: number, maxParts: number): Promise<boolean> {
     try {
       await this.drainSerial(maxSegments, maxParts)
-      this.failures = 0
-      this.retryNotBefore = 0
-      this.stuck = null
+      this.logWrites()
       return false
     } catch (e) {
       this.failures++
       this.lastError = e instanceof Error ? e.message : String(e)
-      const fault = e instanceof LogFault
+      const stuck = e instanceof LogFault
+      this.retryNotBefore = Date.now() + (stuck ? DRAIN_RETRY_MAX_MS : Math.min(DRAIN_RETRY_MAX_MS, DRAIN_RETRY_MS * 2 ** (this.failures - 1)))
       // Stuck, and saying so: nothing more counts as logged (shards keep their rows) until an
       // operator acts. Never written around, never skipped (review S-1).
-      if (fault) await this.noteStuck(e)
-      const delay = fault ? DRAIN_RETRY_MAX_MS : Math.min(DRAIN_RETRY_MAX_MS, DRAIN_RETRY_MS * 2 ** (this.failures - 1))
-      this.retryNotBefore = Date.now() + delay
+      if (stuck) await this.noteStuck(e)
+      else if (this.failures >= FAILURES_SAID) this.told('log', e)
       return true
     }
   }
@@ -1397,9 +1440,10 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
       })
     } catch (e) {
       // Only an accelerator: the next segment that ends at the committed version tries again.
-      console.error(`ledger ${this.tenant}: checkpoint at ${c.version} not written: ${e instanceof Error ? e.message : String(e)}`)
+      this.told('checkpoint', e, { version: c.version })
       return
     }
+    this.told('checkpoint', null)
     await this.deleteSuperseded(inc, c.version, null)
   }
 
@@ -1449,12 +1493,18 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
   private checkpointFailed(ck: CheckpointRow, e: unknown): void {
     this.checkpointFailures++
     this.checkpointRetryAt = Date.now() + Math.min(DRAIN_RETRY_MAX_MS, DRAIN_RETRY_MS * 2 ** (this.checkpointFailures - 1))
-    console.error(`ledger ${this.tenant}: checkpoint at ${ck.version}, part ${ck.parts}: not written (${e instanceof Error ? e.message : String(e)}); again in ${this.checkpointRetryAt - Date.now()} ms`)
+    if (this.checkpointFailures >= FAILURES_SAID) this.told('checkpoint', e, { version: ck.version, part: ck.parts })
+  }
+
+  /** An object of the checkpoint in progress was written. */
+  private checkpointWrites(): void {
+    this.checkpointFailures = 0
+    this.told('checkpoint', null)
   }
 
   /** Drop the checkpoint in progress (its parts stay in R2 until the next checkpoint's sweep). */
   private abandonCheckpoint(why: string): void {
-    console.error(`ledger ${this.tenant}: checkpoint abandoned: ${why}`)
+    say('ledger.checkpoint_dropped', { tenant: this.tenant, text: why })
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(`DELETE FROM ckpt`)
       this.ctx.storage.sql.exec(`DELETE FROM ckpt_pre`)
@@ -1565,7 +1615,7 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
         else this.checkpointFailed(ck, e)
         return false
       }
-      this.checkpointFailures = 0
+      this.checkpointWrites()
       // The manifest is in R2: the checkpoint exists. Only now may older ones go.
       const done = this.ctx.storage.transactionSync(() => {
         if (this.checkpointRow()?.attempt !== ck.attempt || this.meta('incarnation') !== inc) return false
@@ -1593,7 +1643,7 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
         this.checkpointFailed(ck, e)
         return false
       }
-      this.checkpointFailures = 0
+      this.checkpointWrites()
     }
     this.ctx.storage.transactionSync(() => {
       sql.exec(
@@ -1625,7 +1675,7 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
         for (let i = 0; i < list.length; i += 1000) await this.bucket.delete(list.slice(i, i + 1000))
       }
     } catch (e) {
-      console.error(`ledger ${this.tenant}: superseded checkpoints not deleted: ${e instanceof Error ? e.message : String(e)}`)
+      say('ledger.checkpoints_kept', { tenant: this.tenant, version, ...fault(e) })
     }
   }
 
@@ -2188,7 +2238,7 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
       } catch (e) {
         // A checkpoint is only an accelerator: one that cannot be read whole is passed over for
         // an older one or the base, and what it loaded is emptied first.
-        console.error(`ledger ${this.tenant}: checkpoint ${c.k} not used: ${e instanceof Error ? e.message : String(e)}`)
+        say('ledger.checkpoint_unread', { tenant: this.tenant, key: c.k, ...fault(e) })
         this.clearState()
       }
     }
@@ -2353,7 +2403,7 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
         if (old && w.incarnation < old.incarnation) throw bad('registers a lower stream incarnation')
         sql.exec(
           `INSERT INTO stream (shard, incarnation, watermark, logged, prev_incarnation) VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT (shard) DO UPDATE SET incarnation = excluded.incarnation, watermark = excluded.watermark, logged = excluded.logged, prev_incarnation = excluded.prev_incarnation`,
+           ON CONFLICT (shard) DO UPDATE SET incarnation = excluded.incarnation, watermark = excluded.watermark, logged = excluded.logged, prev_incarnation = excluded.prev_incarnation, through = NULL`,
           w.shard, w.incarnation, w.seq, w.seq, old?.incarnation ?? null,
         )
       } else if (c.kind === 'add_unit') {
@@ -2362,7 +2412,7 @@ export class Ledger extends DurableObject<LedgerEnv> implements LedgerRpc, Ledge
         // The change carries the admitted range, so contiguity is checked rather than assumed.
         if (!c.unit || c.unit.seqLo !== st.watermark + 1 || c.unit.seqHi !== w.seq) throw bad('unit range is not contiguous with the watermark')
         unit = { shard: w.shard, incarnation: w.incarnation, seqLo: c.unit.seqLo, seqHi: c.unit.seqHi }
-        sql.exec(`UPDATE stream SET watermark = ?, logged = ? WHERE shard = ?`, w.seq, w.seq, w.shard)
+        sql.exec(`UPDATE stream SET watermark = ?, logged = ?, through = MAX(COALESCE(through, 0), ?) WHERE shard = ?`, w.seq, w.seq, newest(c.added), w.shard)
       }
       for (const [n, f] of c.added.entries()) {
         if (sql.exec(`SELECT 1 AS x FROM file WHERE key = ?`, f.key).toArray().length > 0) throw bad(`adds ${f.key}, which is already live`)

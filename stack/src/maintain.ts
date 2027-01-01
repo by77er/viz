@@ -1,7 +1,8 @@
 import type { Engine } from '../../contracts/engine'
-import { type LedgerTable, METRIC_TABLES, TENANT_ID } from '../../contracts/ledger'
+import { type LedgerTable, METRIC_TABLES, TABLES, TENANT_ID } from '../../contracts/ledger'
 import { MAINTENANCE_REQUEST_VERSION, type MaintenanceRequest, RETENTION_STALE_MAX_ATTEMPTS } from '../../contracts/maintenance'
-import { type CompactPolicy, type CompactRun, DEFAULT_POLICY, type EndedStep, type StepOptions, compactTenant, filesOf, kindOf } from '../../compact/src/compact'
+import { type Fault, type Fields, PlainError, fault, iso, say, turn } from '../../contracts/say'
+import { type CompactPolicy, type CompactRun, DEFAULT_POLICY, type EndedStep, type JobSummary, type StepOptions, compactTenant, filesOf, kindOf } from '../../compact/src/compact'
 import type { FailedMerge } from '../../compact/src/failed'
 import { FooterReads, KeptPrices } from '../../compact/src/price'
 import type { FlushResult } from '../../flush/src/flush'
@@ -137,7 +138,7 @@ export interface MaintOptions {
 }
 
 /** The run was asked for a retention record newer than the one this location reads (D89, review M-2): nothing was done. */
-export class StaleRetentionError extends Error {
+export class StaleRetentionError extends PlainError {
   constructor(readonly asked: number, readonly read: number | null) {
     super(`retention record read at revision ${read ?? 'none'}, older than revision ${asked} this run was asked for`)
   }
@@ -190,7 +191,7 @@ export interface MaintMarker {
   orphansAt: number
   /** Objects may exist that only the orphan sweep would remove. A marker written before this field existed counts as true. */
   sweep: boolean
-  /** Set while the tenant's retention record cannot be read: why (janitor/, review R-1). The cron logs it every hour. */
+  /** Set while the tenant's retention record cannot be read: why (janitor/, review R-1). */
   retention?: string
 }
 
@@ -299,7 +300,6 @@ export async function tidyTenant(env: MaintEnv, tenant: string, opts: MaintOptio
   if (expired.stale) {
     if (!opts.retentionGiveUp) throw new StaleRetentionError(expired.stale.asked, expired.stale.read)
     staleRetention = expired.stale
-    console.error(`maintenance ${tenant}: retention:${tenant} still reads revision ${expired.stale.read ?? 'none'}, older than revision ${expired.stale.asked} asked for, after ${RETENTION_STALE_MAX_ATTEMPTS} deliveries; expiring nothing, running the rest, looking again within the hour`)
   }
   // With a publisher, deletion also waits for publication (janitor): bounded, fails closed.
   const publisherTimeoutMs = opts.publisherTimeoutMs ?? NUDGE_TIMEOUT_MS
@@ -355,16 +355,11 @@ export const TENANT_FOOTERS = 512
 /** Prices of files, by their keys, for all the runs of this isolate. */
 const prices = new KeptPrices()
 
-/**
- * One line, at error level, for a merge that failed or was cut off, and only words from closed lists, the
- * name of an exception's class and counts: not its text (`detail`), a key or anything else that may
- * quote what the tenant sent.
- */
-function sayFailed(tenant: string, merge: FailedMerge, inARow: number, step?: Extract<EndedStep, { status: 'error' }>): void {
-  const thrown = step?.reason === 'exception' ? { phase: step.at, error: /^\w{1,64}$/.test(step.errorName) ? step.errorName : 'Error' } : {}
-  console.error(JSON.stringify({ event: 'merge.failed', tenant, kind: merge.kind, reason: merge.reason, ...thrown, files: merge.files.length, times: merge.times, inARow }))
-}
-
+/** A merge, as its lines in the log name it. `files` counts a samples file and its series file as one. */
+const mergeOf = (job: JobSummary): Fields => ({
+  kind: kindOf(job), day: job.day, ...(job.hour !== undefined ? { hour: job.hour } : {}), toLevel: job.level,
+  files: filesOf(job).length, bytes: job.inputBytes, rows: job.inputRows, pricedMs: job.modelledCpuMs,
+})
 /** The tenant's merges, leaving out those known to fail (D113) and keeping what fails now. */
 async function mergeTenant(env: MaintEnv, engine: Engine, tenant: string, opts: MaintOptions): Promise<CompactRun> {
   const now = opts.now ?? Date.now()
@@ -372,7 +367,10 @@ async function mergeTenant(env: MaintEnv, engine: Engine, tenant: string, opts: 
   const began = Date.now()
   const policy = { ...DEFAULT_POLICY, ...opts.compaction }
   const remembered = await readFailed(env, tenant)
-  const inARow = (merge: FailedMerge) => remembered.failed.inARow.find((r) => r.kind === merge.kind)?.failures ?? 0
+  // How often a merge of these files has failed by now, how many of the kind in a row, and when they are tried again.
+  const againOf = (f: FailedMerge): Fields => ({
+    times: f.times, tried: f.tried, inARow: remembered.failed.inARow.find((r) => r.kind === f.kind)?.failures ?? 0, again: iso(remembered.failed.againAt(f)),
+  })
   // Kept at once, not at the end of the run, which the next merge may not reach. If it is not kept,
   // the next run tries the same merge once more.
   const keep = () => retried(() => writeFailed(env, tenant, remembered, now), opts.markerRetryMs).catch(() => undefined)
@@ -385,15 +383,20 @@ async function mergeTenant(env: MaintEnv, engine: Engine, tenant: string, opts: 
     ...(opts.cpuBudgetMs !== undefined ? { cpuBudgetMs: opts.cpuBudgetMs } : {}),
     ...(opts.charge ? { charge: opts.charge } : {}),
     starting: async (job) => {
+      // Said before it starts: a merge that ends the invocation is the one with nothing after this line.
+      say('merge.start', { tenant, ...mergeOf(job), deliveredBefore: again }, 'log')
       if (again === 0 && job.modelledCpuMs < (opts.notedFromMs ?? policy.maxStepCpuMs * NOTED_FROM)) return
       // The time it starts, not the run's: merges of the run before it may have taken minutes.
       remembered.failed.add(kindOf(job), filesOf(job), 'started', now + (Date.now() - began), job.newest)
       await keep()
     },
-    cutOff: (merge) => sayFailed(tenant, merge, inARow(merge)),
+    found: (f) => {
+      if (f.what === 'over') say('merge.over', { tenant, kind: f.merge.kind, files: f.merge.files.length, times: f.merge.times }, 'log')
+      else say('merge.failed', { tenant, kind: f.merge.kind, files: f.merge.files.length, reason: 'cut_off', ...againOf(f.merge) })
+    },
   }
   const ended = async (s: EndedStep, noted?: FailedMerge) => {
-    if (s.status === 'error' && noted) sayFailed(tenant, noted, inARow(noted), s)
+    if (s.status === 'error' && noted) say('merge.failed', { tenant, ...mergeOf(s.job), reason: s.reason, ...againOf(noted), ...(s.reason === 'exception' ? { phase: s.at, ...s.fault } : { text: s.detail }) })
     await keep()
   }
   try {
@@ -494,13 +497,20 @@ async function mergeAndMark(env: MaintEnv, engine: Engine, tenant: string, tidie
   const after: MaintMarker | null =
     nextDueAt === null ? null : { v: MAINT_MARKER_VERSION, due: nextDueAt, orphansAt, sweep, ...(expired.refused !== undefined ? { retention: expired.refused.slice(0, 200) } : {}) }
   await settleMarker(env, tenant, marker, after, opts.markerRetryMs)
+  // A retention record that cannot be read keeps what it cannot say how long to keep. The marker
+  // remembers it, so it is said when it starts and when it is over, not by every run.
+  const unread = turn(marker?.retention === undefined ? null : { what: marker.retention, since: 0 }, after?.retention ?? null, 0)
+  if (unread) {
+    const expiring = (t: LedgerTable) => expired.beforeDay !== null && (METRIC_TABLES.includes(t as never) || expired.signals?.some((s) => s.tables.includes(t as never)))
+    say('retention.unreadable', { tenant, state: unread.state, kept: TABLES.filter((t) => !expiring(t)) })
+  }
   return { tenant, compaction, expired, purged, orphans, nextDueAt, more, nudged, ...(staleRetention ? { staleRetention } : {}) }
 }
 
 export interface DueResult {
   markers: number
   enqueued: string[]
-  /** Tenants whose retention record cannot be read (the marker says so): logged by the cron every hour. */
+  /** Tenants whose retention record cannot be read (the marker says so). */
   retentionRefused: { tenant: string; reason: string }[]
   /** Markers of a version this code does not read: not acted on (a newer release wrote them). */
   unsupported: string[]
@@ -538,32 +548,36 @@ export async function enqueueDue(env: MaintEnv, now = Date.now()): Promise<DueRe
       out.enqueued.push(...batch)
     } catch (e) {
       out.unsent += batch.length
-      console.error(`maintenance sweep: ${batch.length} messages not sent: ${e instanceof Error ? e.message : String(e)}`)
+      say('maintenance.unsent', { messages: batch.length, ...fault(e) })
     }
   }
   return out
 }
 
 /**
- * One line per run, for the log: what it did and what it waits for (counts only). Tolerates a
- * partial report (a stand-in `run`): logging never changes a run's outcome.
+ * What a run did and what it waits for, in counts: its line in the log. Tolerates a partial report
+ * (a stand-in `finish`): logging never changes a run's outcome.
  */
-/** The merges of a run that did their work (whatever came of it): what its modelled CPU counts (review of D82, M-3). */
-const ran = (r: Partial<MaintReport>) => (r.compaction?.steps ?? []).filter((x): x is Extract<typeof x, { job: unknown }> => x.status === 'merged' || x.status === 'conflict' || x.status === 'error')
-/** `, levels 1 1 2`: the level each of those merges wrote, for reading the log against CPU. */
-const levels = (r: Partial<MaintReport>) => (ran(r).length === 0 ? '' : `, levels ${ran(r).map((x) => x.job.level).join(' ')}`)
-
-export function summary(r: Partial<MaintReport>): string {
+export function counts(r: Partial<MaintReport>): Fields {
+  // The merges that did their work, whatever came of it: what the run's modelled CPU counts (review of D82, M-3).
+  const ran = (r.compaction?.steps ?? []).filter((x): x is Extract<typeof x, { status: 'merged' | 'conflict' | 'error' }> => x.status === 'merged' || x.status === 'conflict' || x.status === 'error')
   const p = r.purged
-  return (
-    `maintenance ${r.tenant ?? '?'}: merged ${r.compaction?.merged ?? 0} (modelled CPU ${r.compaction?.modelledCpuMs ?? 0} ms, input ${ran(r).reduce((a, x) => a + x.job.inputBytes, 0)} bytes, ${ran(r).reduce((a, x) => a + x.job.inputRows, 0)} rows, ${ran(r).length} steps run${levels(r)}), expired ${r.expired?.removed.length ?? 0}, deleted ${p?.deleted.length ?? 0}, waiting ${p?.waiting ?? 0}` +
-    (p?.unpublished !== undefined ? ` (for publication ${p.unpublished})` : '') +
-    (p?.publisher !== undefined ? `, publisher not asked: ${p.publisher}` : '') +
-    `, orphans deleted ${r.orphans?.deleted.length ?? 0}, nudged ${r.nudged === null || r.nudged === undefined ? 'n/a' : r.nudged}` +
-    (r.compaction?.tooLarge ? `, too large to merge ${r.compaction.tooLarge}` : '') +
-    `, next ${typeof r.nextDueAt === 'number' ? new Date(r.nextDueAt).toISOString() : 'none'}${r.more ? ', more' : ''}` +
-    (r.staleRetention ? `, expired nothing: retention revision ${r.staleRetention.read ?? 'none'} read, ${r.staleRetention.asked} asked for` : '')
-  )
+  return {
+    merged: r.compaction?.merged,
+    ...(ran.length > 0
+      ? { levels: ran.map((x) => x.job.level), pricedMs: r.compaction!.modelledCpuMs, bytes: ran.reduce((a, x) => a + x.job.inputBytes, 0), rows: ran.reduce((a, x) => a + x.job.inputRows, 0), failedMerges: ran.filter((x) => x.status === 'error').length }
+      : {}),
+    expired: r.expired?.removed.length,
+    deleted: p?.deleted.length,
+    waiting: p?.waiting,
+    unpublished: p?.unpublished,
+    ...(p?.fault ? { publisher: { ...p.fault } } : {}),
+    orphans: r.orphans?.deleted.length,
+    tooLarge: r.compaction?.tooLarge,
+    nudged: r.nudged,
+    next: typeof r.nextDueAt === 'number' ? iso(r.nextDueAt) : r.nextDueAt,
+    retention: r.staleRetention,
+  }
 }
 
 /**
@@ -576,7 +590,9 @@ export const MAINT_CPU_BUDGET_MS = 15_000
 export interface MaintOutcome {
   tenant: string
   action: 'done' | 'again'
+  /** For `again`: what was thrown, for the caller (it may quote the tenant's data) and for the log. */
   why?: string
+  fault?: Fault
   report?: MaintReport
 }
 
@@ -650,7 +666,6 @@ export async function consumeMaintBatch(
       run.tidied = await (opts.tidy ?? tidyTenant)(env, tenant, run.opts)
     } catch (e) {
       run.failed = e
-      if (e instanceof StaleRetentionError) console.log(`maintenance ${tenant}: ${e.message}; retried (delivery ${newest!.attempts} of at most ${RETENTION_STALE_MAX_ATTEMPTS} before running on it)`)
     }
     runs.push(run)
   }
@@ -664,7 +679,7 @@ export async function consumeMaintBatch(
   const deliveredBefore = Math.max(0, (runs[0]?.deliveries ?? 1) - 1)
   // The footers its runs may read (D113): each run has an equal part of what is left, up to the most for one tenant.
   let footers = MAINT_FOOTERS
-  for (const [i, { tenant, messages, asking, tidied, failed, opts: runOpts }] of runs.entries()) {
+  for (const [i, { tenant, messages, deliveries, asking, tidied, failed, opts: runOpts }] of runs.entries()) {
     const outcome: MaintOutcome = { tenant, action: 'done' }
     const refused = isRefusal(failed)
     const reads = new FooterReads(Math.min(TENANT_FOOTERS, Math.floor(footers / (runs.length - i))))
@@ -686,11 +701,14 @@ export async function consumeMaintBatch(
       // `schema_too_new` during a deploy (contracts/COMPATIBILITY.md §2.4): nothing happened.
       outcome.action = 'again'
       outcome.why = e instanceof Error ? e.message : String(e)
+      outcome.fault = fault(e)
     } finally {
       budget = deliveredBefore > 0 && spent > 0 ? 0 : Math.max(0, budget - spent)
       footers = Math.max(0, footers - reads.made)
     }
-    if (outcome.report) console.log(summary(outcome.report))
+    // One line a run, at every delivery. A run that expired nothing for want of its retention record is no success.
+    const how = outcome.action === 'again' ? (failed instanceof StaleRetentionError ? 'waits_for_retention' : 'failed') : outcome.report?.more ? 'more' : 'done'
+    say('maintenance', { tenant, outcome: how, deliveries, ...counts(outcome.report ?? {}), ...outcome.fault }, how === 'failed' || outcome.report?.staleRetention ? 'error' : 'log')
     // Retried: of a run that was refused, every message of the group (none of them ran); otherwise the one
     // delivered least often, and any that names a retention record, so that request is not lost.
     const carrier = outcome.action === 'again' ? messages.reduce((a, b) => (b.attempts < a.attempts ? b : a)) : null

@@ -30,6 +30,7 @@ hourly cron. It is deployed as viz-ingest (`deploy/`).
 | `test/retention-due.test.ts` | 5 tests (D89 and its review): an idle tenant's spans and logs come due by their own `trace_days` and `log_days`, with and without metric files, and nothing expires a millisecond earlier; a refused or unlistable signal is due within the hour; a request naming a newer retention record is not run on an older copy, is retried, and is given up on at the bound |
 | `test/triggers.test.ts` | 8 tests of the triggers, the maintenance marker, the orphan-sweep flag and the idle deployment |
 | `test/order.test.ts` | 5 tests: whatever ends a run at its merges, a throw or the invocation itself, every tenant of the batch has had its retention, deletion, sweep and nudge; what a run that merged leaves for the next (D113) |
+| `test/say.test.ts` | 9 tests: what may be in a line, what is said of an exception, and that a failure that lasts is said when it starts, changes and is over (at every try where the storage that would remember it is what fails); then the whole data path failing at every place, with a word of the tenant's in everything it sent and in none of the lines (D113) |
 | `test/failed.test.ts` | 7 tests: a failed merge remembered in KV across runs, retried, forgotten; records that cannot be read or written; what is said of one; prices kept from run to run (D113) |
 | `test/redelivered.test.ts` | 6 tests: a batch that is delivered again does one smaller merge; which merges are noted before they start (D113) |
 | `test/budget.test.ts` | 3 tests: the CPU budget and the footers that the tenants of a batch share (D82, D113) |
@@ -56,10 +57,10 @@ hourly cron. It is deployed as viz-ingest (`deploy/`).
 | A flush message is delivered | `flushTenant` for that stream; acknowledged only when everything sealed is recorded; otherwise retried with backoff, then dead-lettered to R2 | `flush/src/consumer.ts` |
 | A flush run changed something (admitted a unit, created an object, or saw a segment recorded), or a redelivered flush message ran | `{v:1, tenant, wrote:true}` on the maintenance queue, and the tenant's maintenance marker exists. A duplicate delivery that found nothing asks for nothing (review R-11(b)); a request that is still missed is made up by the cron, because every run leaves a marker due at its next work | `noteFlushed`, `flush/src/consumer.ts` |
 | A maintenance message is delivered | for every tenant of the batch: retention expire, deletion of what the ledger calls deletable, (at most daily, and only while objects may have been written since the last sweep that found nothing to wait for) the orphan sweep, and the publisher's nudge; then, tenant by tenant, up to 8 compaction merges, after which the marker is rewritten with the next time anything can be due, or deleted if the tenant has nothing left | `src/maintain.ts` ("The order of a maintenance run" below) |
-| The cron fires (hourly) | (1) streams of shards with a pending marker whose segments have waited 10 minutes are re-enqueued, at most 500 shards per cron (a window that moves on each hour); (2) tenants whose maintenance marker is due are enqueued. The two sweeps run independently; a shard, a listing or a send that fails stops neither the other sweep nor the rest of its own, and every failure (and every retention record that cannot be read) is logged and fails the invocation after everything else ran (review R-7) | `handleScheduled`, `sweepPending`, `enqueueDue` |
+| The cron fires (hourly) | (1) streams of shards with a pending marker whose segments have waited 10 minutes are re-enqueued, at most 500 shards per cron (a window that moves on each hour); (2) tenants whose maintenance marker is due are enqueued. The two sweeps run independently; a shard, a listing or a send that fails stops neither the other sweep nor the rest of its own, and every failure is logged and, like a retention record that cannot be read, fails the invocation after everything else ran (review R-7) | `handleScheduled`, `sweepPending`, `enqueueDue` |
 | A message exhausts its retries | the batch is written to ONE object `{cell}/dead-letters/{queue}/…json` (review R-12) and logged; the next sweep re-enqueues the work | `consumeDeadLetters` |
 | A message of a version this release does not know (`v` other than 1) | retried with backoff, never run and never dead-lettered (contracts/COMPATIBILITY.md §3.2) | `consumeFlushBatch`, `consumeMaintBatch` |
-| A maintenance run has expired and deleted, and again when it has merged something (with a publisher bound) | `nudge(PUBLISHER, CELL, [tenant])`: the publisher records the tenant and a `publish` deadline (2 min); its own alarm publishes. At most 2 s, never throws; not recorded → the tenant is due again within the hour. One log line per run (`maintenance <tenant>: merged …, deleted …, waiting … (for publication …), nudged …`) | `tidyTenant`, `finishTenant`, `summary` |
+| A maintenance run has expired and deleted, and again when it has merged something (with a publisher bound) | `nudge(PUBLISHER, CELL, [tenant])`: the publisher records the tenant and a `publish` deadline (2 min); its own alarm publishes. At most 2 s, never throws; not recorded → the tenant is due again within the hour. | `tidyTenant`, `finishTenant` |
 
 **Idle means free.** Both sweeps read KV only. A shard has a `flush-pending:` key only
 while it has unrecorded segments; a tenant's `maint:` key carries the time it is next due
@@ -224,6 +225,64 @@ nudge), and only then `finishTenant` for each (the merges, and the marker that s
 `test/order.test.ts` shows it with a merge that throws and with one that never returns, which is what a
 stopped invocation looks like to everything that would have come after it.
 
+## What it logs (D113, 2026-12-24)
+
+viz-ingest and viz-publisher print one JSON object a line, `event` first, so that Workers Logs finds and
+counts lines by their fields. Every line goes through `say` (`contracts/say.ts`), under two rules.
+
+**What a line may hold.** Names that viz gives (tenants, shards, tables, days, object keys, content
+hashes), counts, times, and words from closed lists in the code. Nothing a tenant sent, the names of its
+metrics and labels included. An exception can quote those, so of an exception a line says its class
+(`error`), where it was thrown (`at`), R2's error number (`code`) and the runtime's marks (`remote`,
+`overloaded`, `retryable`); its text only where viz wrote it from names and counts alone (`text`). `say`
+also leaves out any string that is not one word of the characters such names have, and prints
+`(not printed)` for it.
+
+**When something that lasts is said.** When it starts, when it changes and when it is over (`state`:
+`starts`, `changes`, `over`; `since`), not each time it is met. What was last said is kept where it
+survives the invocation: the ledger's and the publisher's storage (table `trouble`), the tenant's
+maintenance marker, the note of its failed merges. A run, on the other hand, has one line every time,
+whatever came of it.
+
+| Event | When | Besides the tenant |
+|---|---|---|
+| `flush` | a flush of a stream ran | `shard`, `outcome` (`done`, `awaiting_log`, `remaining`, a reason such as `ledger_full`, `exception`), `deliveries`, what it wrote (`segments`, `admitted`, `created`, `existing`, `recorded`, `logged`), `batchMs` |
+| `maintenance` | a maintenance run ended | `outcome` (`done`; `more`: a follow-up message was sent; `waits_for_retention`; `failed`), `deliveries`, `merged`, `levels`, `pricedMs`, `bytes`, `rows`, `failedMerges`, `expired`, `deleted`, `waiting`, `unpublished`, `orphans`, `tooLarge` (files no merge may read), `nudged`, `next` |
+| `cron` | the hourly cron ran | what each sweep found and sent, or the exception that ended it |
+| `merge.start` | before a merge starts | `kind`, `day`, `hour`, `toLevel` (of its output), `files`, `bytes`, `rows`, `pricedMs`, `deliveredBefore`. A merge with no line after this one ended its invocation |
+| `merge.failed` | a merge failed, each time it is tried | the same, `reason` (`compact/src/failed.ts`; `cut_off`: the invocation ended under it), `phase`, `times`, `inARow` (failed merges of the kind), `again` (when its files are tried again) |
+| `merge.over` | files of a failed merge were merged, or are gone | `kind`, `files`, `times` |
+| `dead_letter` | a message was given up on, or is no message at all | `queue`, `id`, `attempts`, `key` (the object that holds it) |
+| `flush.unsent`, `maintenance.unsent` | the cron could not send messages; the next one does | `messages` |
+| `flush.shard_failed` | the cron could not ask a shard what is pending | `shard` |
+| `retention.unreadable` (`state`) | a tenant's retention record, or a signal in it, cannot be read | `kept`: the tables that expire nothing |
+| `expiry.failed` | the ledger refused to expire a signal's tables | `tables` |
+| `publisher.not_told` | objects were deleted and the publisher does not know it yet | `keys` |
+| `shard.not_asked` | the orphan sweep could not ask a shard about a stream, and keeps its objects | `shard` |
+| `ledger.start` (`state`) | a ledger cannot start: the tenant can neither write files nor query | |
+| `ledger.log` (`state`) | a ledger's change log cannot be written (from the third failure in a row on), or cannot go on (at once, with what is wrong as `text`) | |
+| `ledger.checkpoint` (`state`) | its checkpoints cannot be written | `version` |
+| `ledger.full` (`state`) | its state is at the limit and it admits no more files; over at 95 % of it | `stateBytes`, `limitBytes` |
+| `ledger.restarted` | it lost its storage and is back from its log, or started a new incarnation from SQLite | `from`, `incarnation`, `version`, `files`, `streams`, `ms` |
+| `ledger.unusable`, `ledger.checkpoint_dropped`, `ledger.checkpoints_kept`, `ledger.checkpoint_unread` | storage it must not rebuild over; a checkpoint given up; old ones not deleted; one that a rebuild passed over | `text`, `version`, `key` |
+| `stream.lost` | a shard lost its storage and registers a new incarnation of a stream: once for each lost one | `shard`, `incarnation`, `next`, `seq`, `through`, `until`: rows that were sent between the two times and had not reached files are gone |
+| `shard.registration` (`state`) | a stream's registration has not been logged for a minute | `shard`, `incarnation`, `calls`, `refusing` (its writes are refused meanwhile) |
+| `shard.stream_restarted`, `shard.window` | a new stream was numbered above the ledger's; a stored series window cannot be read, and the tenant's metered writes are refused | `shard` |
+| `publisher.job` (`state`) | a job of the publisher's alarm fails (`job`: `publish`, `expire:<table>`, `sweep`) | `cell`, `job`; no tenant |
+| `publisher.tenant` (`state`) | a tenant's log stops its publication | `cell`, `status` (`gap`, `corrupt`, `unsupported`, …), `gapAt` |
+
+A line is at level `error` if something needs attention, else (`merge.start`, `merge.over`, a run that ended
+well, whatever is `over`) at level `log`. viz-query prints `file.missing` in the same form: a file that
+the ledger lists is not in R2, once for each isolate that meets it; there it has no end to say.
+
+**Not said.** An object whose storage was migrated by a newer release says nothing of its own (it may not
+write there, so it could not remember having said it); the lines of its callers show the refusal
+(`schema_too_new`). Edge says nothing of a request it refuses.
+
+`test/say.test.ts` (9 tests) holds both rules: it lets the engine, R2, KV, the ledger and the publisher fail
+in turn with a word the tenant sent in every name, value, attribute and line, and requires a line for each
+failure and that word in none of the output.
+
 ## The write side at realistic ingest (D82, 2026-11-28)
 
 The stack takes D82 as its components ship it (`shard/README.md`, `flush/README.md`,
@@ -232,18 +291,18 @@ limit of six, a pipeline of two, a 3 s wait for the ledger's log) and one CPU bu
 maintenance batch: `consumeMaintBatch` gives each tenant's run what the runs before it left of
 `MAINT_CPU_BUDGET_MS` (15 s modelled, `MaintOptions.cpuBudgetMs`); a run that finds it spent still
 expires, deletes and sweeps, and its merges go to the follow-up message (`more`). A `budget` step does
-not make the orphan sweep due (it wrote nothing). The run's log line now says what its merges were
-priced at and how many bytes they read (`merged n (modelled CPU m ms, input b bytes)`), which is how
+not make the orphan sweep due (it wrote nothing). The run's line in the log says what its merges were
+priced at and how many bytes and rows they read (`pricedMs`, `bytes`, `rows`), which is how
 S18 compared the model with Cloudflare's CPU (`spikes/s18-signals-write/README.md`).
 
 **Since the review of D82 (2026-12-05, m-1).** A merge is charged to the batch's budget as it starts
 (`MaintOptions.charge`, passed to compact's `StepOptions.charge`), and the batch deducts what was
 charged in a `finally`: a run that throws after merging (the ledger failing, the marker) spent that CPU,
 and the next tenant of the batch is given only what is
-left (before, it was given the whole budget again: reproduction R4). The log line now reads
-`merged n (modelled CPU m ms, input b bytes, r rows, k steps run, levels …)`, counting every merge
-that did its work (a `conflict` or an `error` too, whose bytes S18's first line left out: that is why
-some S18 invocations seemed to cost 2,000 ms per MiB; their CPU over their price was at most 1.05).
+left (before, it was given the whole budget again: reproduction R4). Those figures in the log count
+every merge that did its work (a `conflict` or an `error` too, whose bytes S18's first line left out:
+that is why some S18 invocations seemed to cost 2,000 ms per MiB; their CPU over their price was at
+most 1.05).
 `test/budget.test.ts` has R4 (a run that throws after charging 14 s leaves the next 1 s). Mutant
 R4m (the batch deducts only what a returned report says: the code before the review), on a copy of
 the tree in the scratch area with a fresh module cache (2026-12-05): **killed** by R4.
@@ -382,10 +441,9 @@ a stage: `logWaitMs` and `logStallMs` (integers 0–10,000), `maxConcurrentRuns`
 and `recheckAdmitted` (a boolean; D90); anything else, or out of range, keeps the default (review of
 D90, m-4: more runs or a deeper pipeline would lift the memory bound). Production leaves it unset, and
 `deploy/configure.mjs` refuses it in a production config (`STAGE_ONLY_VARS`). Each flush group's outcome
-is one log line, `flush <tenant> <shard>: <why|done>, N segments (A admitted here), files C created E
-existing, recorded R, logged L, batch M ms`, which is how S19 found the duplicate flush runs on
-Cloudflare (`spikes/s19-signals-on/README.md`). An exception is logged by its class only (`exception
-TypeError`), never its message, which can quote tenant label names (review of D90, m-3).
+is one line in the log (`flush`: "What it logs"), which is how S19 found the duplicate flush runs on
+Cloudflare (`spikes/s19-signals-on/README.md`). An exception's message is not in it, because it can
+quote tenant label names (review of D90, m-3).
 `test/flushopts.test.ts` (2 tests, the bounds and the class-only line). The whole suite after the
 review's fixes: 13 files, 54 passed and 1 skipped, `tsc --noEmit` clean (a fresh module cache,
 2026-12-05).

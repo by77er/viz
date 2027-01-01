@@ -19,13 +19,14 @@
  *
  * No clock and no storage in this file: the caller passes `now` and persists `save()`.
  */
+import { PlainError } from '../../contracts/say'
 
 export const HLL_REGISTERS = 4096
 /** Format version of a saved bucket (byte 1 of its header). */
 export const SKETCH_FORMAT = 1
 
 /** A stored bucket in a format this code does not read. */
-export class UnreadableSketch extends Error {
+export class UnreadableSketch extends PlainError {
   override name = 'UnreadableSketch'
 }
 const HLL_BITS = 12

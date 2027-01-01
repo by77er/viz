@@ -7,7 +7,7 @@ import { createMessageBatch } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
 import type { FooterReads } from '../../compact/src/price'
-import { MAINT_CPU_BUDGET_MS, MAINT_FOOTERS, MAINT_QUEUE_NAME, type MaintReport, TENANT_FOOTERS, type StackEnv, consumeMaintBatch, engine, summary } from '../src/index'
+import { MAINT_CPU_BUDGET_MS, MAINT_FOOTERS, MAINT_QUEUE_NAME, type MaintReport, TENANT_FOOTERS, type StackEnv, consumeMaintBatch, counts, engine } from '../src/index'
 
 /** A first half that has nothing to say: these tests are about the merges. */
 const tidy = async () => ({}) as never
@@ -74,10 +74,10 @@ describe('maintenance shares what it reads of footers (D113)', () => {
 })
 
 describe('the line of a maintenance run (D113)', () => {
-  const line = (tooLarge?: number) => summary({ tenant: 't', compaction: { steps: [], merged: 1, more: false, nextDueAt: null, modelledCpuMs: 0, ...(tooLarge ? { tooLarge } : {}) } })
+  const line = (tooLarge?: number) => counts({ tenant: 't', compaction: { steps: [], merged: 1, more: false, nextDueAt: null, modelledCpuMs: 0, ...(tooLarge ? { tooLarge } : {}) } })
 
   it('says how many files are too large to merge, when there are any', () => {
-    expect(line(3)).toContain(', too large to merge 3, next none')
-    expect(line()).not.toContain('too large')
+    expect(line(3).tooLarge).toBe(3)
+    expect(line().tooLarge).toBeUndefined()
   })
 })

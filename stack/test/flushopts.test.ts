@@ -3,8 +3,9 @@
  * sets maintenance's), and each flush group's outcome is one log line, so a tail shows how often
  * a run ends `awaiting_log`.
  */
-import { describe, expect, it } from 'vitest'
-import { flushLine, flushOptions } from '../src/index'
+import { describe, expect, it, onTestFinished } from 'vitest'
+import { listen } from '../../contracts/test/listen'
+import { flushOptions, sayFlush } from '../src/index'
 
 describe('FLUSH and the flush log line (S19)', () => {
   it('takes the four numeric options within their bounds and ignores anything else', () => {
@@ -28,13 +29,21 @@ describe('FLUSH and the flush log line (S19)', () => {
       { incarnation: 1, seqLo: 3, seqHi: 4, outcome: 'already_admitted' as const, files: [f('exists')] },
       { incarnation: 1, seqLo: 5, seqHi: 6, outcome: 'already_admitted' as const, files: [] },
     ]
-    expect(flushLine({ tenant: 't', shard: 'p/traces/1', messages: 2, action: 'again', why: 'awaiting_log', result: { ...result, segments } }, 812)).toBe(
-      'flush t p/traces/1: awaiting_log, 3 segments (1 admitted here), files 2 created 1 existing, recorded 7, logged 9, batch 812 ms',
-    )
+    const { lines, raw, stop } = listen()
+    onTestFinished(stop)
+    sayFlush({ tenant: 't', shard: 'p/traces/1', messages: 2, deliveries: 1, action: 'again', why: 'awaiting_log', result: { ...result, segments } }, 812)
     // An exception is logged by class: its message may quote tenant label names (review of D90, m-3).
-    const line = flushLine({ tenant: 't', shard: 's', messages: 1, action: 'again', why: 'exception: label name "secret_label" is not valid', errorName: 'TypeError' }, 5)
-    expect(line).toBe('flush t s: exception TypeError, 0 segments (0 admitted here), files 0 created 0 existing, recorded ?, logged ?, batch 5 ms')
-    expect(line).not.toContain('secret_label')
-    expect(flushLine({ tenant: 't', shard: 's', messages: 1, action: 'done' }, 5)).toBe('flush t s: done, 0 segments (0 admitted here), files 0 created 0 existing, recorded ?, logged ?, batch 5 ms')
+    sayFlush({ tenant: 't', shard: 's', messages: 1, deliveries: 4, action: 'again', why: 'exception: label name "secret_label" is not valid', fault: { error: 'TypeError', at: 'encode@flush.ts:1:2' } }, 5)
+    sayFlush({ tenant: 't', shard: 's', messages: 1, deliveries: 1, action: 'done', result }, 6)
+    // The ledger takes no more files of this tenant: an error, by its name.
+    sayFlush({ tenant: 't', shard: 's', messages: 1, deliveries: 2, action: 'again', why: 'ledger_full', result: { ...result, status: 'error', reason: 'ledger_full' } }, 7)
+    const rest = { event: 'flush', tenant: 't', admitted: 0, created: 0, existing: 0, recorded: 7, logged: 9 }
+    expect(lines).toEqual([
+      { ...rest, level: 'log', shard: 'p/traces/1', outcome: 'awaiting_log', deliveries: 1, segments: 3, admitted: 1, created: 2, existing: 1, batchMs: 812 },
+      { event: 'flush', level: 'error', tenant: 't', shard: 's', outcome: 'exception', deliveries: 4, batchMs: 5, error: 'TypeError', at: 'encode@flush.ts:1:2' },
+      { ...rest, level: 'log', shard: 's', outcome: 'done', deliveries: 1, segments: 0, batchMs: 6 },
+      { ...rest, level: 'error', shard: 's', outcome: 'ledger_full', deliveries: 2, segments: 0, batchMs: 7 },
+    ])
+    expect(raw.join()).not.toContain('secret_label')
   })
 })

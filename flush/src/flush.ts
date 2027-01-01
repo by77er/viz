@@ -73,6 +73,12 @@ export interface FlushedSegment {
 export type FlushFailure =
   /** The ledger called the unit unacceptable. Not retryable without a code or data fix. */
   | 'invalid_unit'
+  /**
+   * The ledger's state is at its limit (`LEDGER_STATE_MAX_BYTES`), so it takes no new files until
+   * merges or retention have made it smaller. The rows stay in the shard and are read from there; the
+   * flush is retried, and after its last retry by the sweep.
+   */
+  | 'ledger_full'
   /** An object exists at a file's key with a different size or hash. */
   | 'object_conflict'
   /** Rows between the ledger's watermark and the shard's first pending segment are in neither. */
@@ -380,6 +386,8 @@ async function report(c: Ctx, seg: Segment, unit: FlushUnit): Promise<{ outcome:
       return { outcome: 'admitted', result }
     case 'invalid':
       throw new Stop('invalid_unit', result.reason)
+    case 'full':
+      throw new Stop('ledger_full', `the state of the ledger is ${result.stateBytes} bytes, of ${result.limitBytes} at most`)
     case 'not_contiguous': {
       const w = result.watermark
       // The ledger is already at or past this segment: its rows are in listed files.

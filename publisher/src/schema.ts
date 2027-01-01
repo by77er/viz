@@ -1,3 +1,4 @@
+import { TROUBLE_TABLE } from '../../contracts/say'
 import type { SchemaSpec } from '../../contracts/schema'
 
 /**
@@ -155,6 +156,15 @@ CREATE TABLE IF NOT EXISTS rebase_manifest (
 CREATE TABLE IF NOT EXISTS rebuild (tbl TEXT PRIMARY KEY, version INTEGER NOT NULL, moved INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS rebuild_manifest (tbl TEXT NOT NULL, ord INTEGER NOT NULL, path TEXT NOT NULL, info TEXT NOT NULL, done INTEGER NOT NULL, PRIMARY KEY (tbl, path));
 `),
+    },
+    {
+      // What was last said of each job that fails and each tenant that cannot be published
+      // (contracts/say.ts; design/DECISIONS.md D113), so that it is said once and not at every try.
+      // Additive: releases 1 to 7 neither read nor write it, so each stays a rollback target.
+      version: 8,
+      name: 'trouble: what was last said of failures that last',
+      readableFrom: 1,
+      up: (sql) => void sql.exec(TROUBLE_TABLE),
     },
   ],
 }

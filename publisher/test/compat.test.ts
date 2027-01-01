@@ -91,8 +91,8 @@ describe('versioned storage', () => {
     const after = await runInDurableObject(p, (_i, s) => ({ row: schemaRow(s), dump: withoutVersion(ownDump(dumpOf(s))) }))
     // Every migration after 1 is additive (readableFrom 1): `compat` stays 1.
     expect(after.row).toMatchObject({ version: LATEST, compat: 1 })
-    // Version 2 added the `due` table, version 3 `stage` and `live_next`, version 4 `unpublished`, version 5 `signal_due` and `signal_orphan`, version 6 `rebase`, version 7 the re-bases and rebuilds in steps, all empty; every row of the adopted tables is as it was.
-    const added = ['due', 'stage', 'live_next', 'unpublished', 'signal_due', 'signal_orphan', 'rebase', 'rebase_stage', 'rebase_step', 'rebase_manifest', 'rebuild', 'rebuild_manifest']
+    // Version 2 added the `due` table, version 3 `stage` and `live_next`, version 4 `unpublished`, version 5 `signal_due` and `signal_orphan`, version 6 `rebase`, version 7 the re-bases and rebuilds in steps, version 8 `trouble`, all empty; every row of the adopted tables is as it was.
+    const added = ['due', 'stage', 'live_next', 'unpublished', 'signal_due', 'signal_orphan', 'rebase', 'rebase_stage', 'rebase_step', 'rebase_manifest', 'rebuild', 'rebuild_manifest', 'trouble']
     for (const t of added) expect(after.dump.rows[t], t).toEqual([])
     const adopted = Object.fromEntries(Object.entries(after.dump.rows).filter(([t]) => !added.includes(t)))
     expect(canon(adopted)).toEqual(canon(V0.rows))
@@ -199,8 +199,8 @@ describe('Iceberg metadata written by a newer publisher', () => {
     await env.BUCKET.put(`${metaDir(cell, table)}version-hint.text`, String(n + 1))
     const before = await listKeys(`${cell}/iceberg/`)
     // Its own view of the table is not rebuilt from metadata it does not understand either
-    // (only the pending tenants and their retry deadline may change).
-    const cache = (d: Dump) => ({ ...d, rows: Object.fromEntries(Object.entries(d.rows).filter(([k]) => k !== 'pending' && k !== 'due')) })
+    // (only the pending tenants, their retry deadline and what was said of it may change).
+    const cache = (d: Dump) => ({ ...d, rows: Object.fromEntries(Object.entries(d.rows).filter(([k]) => !['pending', 'due', 'trouble'].includes(k))) })
     const cacheBefore = await runInDurableObject(p, (_i, s) => cache(dumpOf(s)))
 
     await addUnit(t, pairUnit(cell, t, 10, 12, T0 + DAY_MS))

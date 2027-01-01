@@ -24,6 +24,7 @@
  * behind one set of bindings.
  */
 import { HEALTH_PATH, answerHealth } from '../../contracts/health'
+import { fault, say } from '../../contracts/say'
 import edge from '../../edge/src/index'
 import { type ConsumerOptions, type GroupOutcome, type SweepResult, consumeDeadLetters, consumeFlushBatch, engine, sweepPending } from '../../flush/src/index'
 import type { FlushMessage } from '../../shard/src/shard'
@@ -99,17 +100,17 @@ export function flushOptions(env: Pick<StackEnv, 'FLUSH'>): Pick<ConsumerOptions
   return out
 }
 
-/** One line per flush group: what the run did and why it is retried, for the tail (S19). */
-export function flushLine(o: GroupOutcome, ms: number): string {
+/** One line per flush group: what the run did, and why it is retried (S19). */
+export function sayFlush(o: GroupOutcome, batchMs: number): void {
   const r = o.result
-  const segs = r ? r.segments.length : 0
-  const admitted = r ? r.segments.filter((s) => s.outcome === 'admitted').length : 0
-  const files = r ? r.segments.flatMap((s) => s.files) : []
-  const created = files.filter((f) => f.put === 'created').length
-  // The class of an exception, never its message: engine and RPC errors can quote tenant label
-  // names, which have no place in Workers Logs (review of D90, m-3).
-  const why = o.why?.startsWith('exception:') ? `exception ${o.errorName ?? 'unknown'}` : (o.why ?? 'done')
-  return `flush ${o.tenant} ${o.shard}: ${why}, ${segs} segments (${admitted} admitted here), files ${created} created ${files.length - created} existing, recorded ${r?.recordedThrough ?? '?'}, logged ${r?.loggedThrough ?? '?'}, batch ${ms} ms`
+  const files = r?.segments.flatMap((s) => s.files)
+  const created = files?.filter((f) => f.put === 'created').length
+  const outcome = o.fault ? 'exception' : (o.why ?? 'done')
+  say('flush', {
+    tenant: o.tenant, shard: o.shard, outcome, deliveries: o.deliveries,
+    segments: r?.segments.length, admitted: r?.segments.filter((s) => s.outcome === 'admitted').length, created, existing: files && files.length - created!,
+    recorded: r?.recordedThrough, logged: r?.loggedThrough, batchMs, ...o.fault,
+  }, o.fault || r?.status === 'error' ? 'error' : 'log')
 }
 
 export async function handleQueue(batch: MessageBatch<unknown>, env: StackEnv): Promise<void> {
@@ -117,7 +118,7 @@ export async function handleQueue(batch: MessageBatch<unknown>, env: StackEnv): 
     const t0 = Date.now()
     const outcomes = await consumeFlushBatch(batch, env, engine, { ...flushOptions(env), onFlushed: (r) => noteFlushed(env, r) })
     const ms = Date.now() - t0
-    for (const o of outcomes) console.log(flushLine(o, ms))
+    for (const o of outcomes) sayFlush(o, ms)
   }
   else if (batch.queue === MAINT_QUEUE_NAME) {
     await consumeMaintBatch(batch, env, engine, {
@@ -144,7 +145,8 @@ export interface CronResult {
 /**
  * The cron: both sweeps, independently. Each lists KV and touches nothing else unless
  * something is due. One failing shard, listing or send never stops the other sweep, nor the
- * rest of its own (review R-7); what went wrong is logged and returned.
+ * rest of its own (review R-7); what went wrong is returned. The log gets one line a run whatever
+ * happened (no line for an hour: no cron), besides those of the sweeps for each thing that failed.
  */
 export async function handleScheduled(env: StackEnv, now = Date.now()): Promise<CronResult> {
   const [f, m] = await Promise.allSettled([sweepPending(env, { now }), enqueueDue(env, now)])
@@ -161,7 +163,10 @@ export async function handleScheduled(env: StackEnv, now = Date.now()): Promise<
     for (const x of m.value.retentionRefused) errors.push(`retention:${x.tenant} cannot be read (${x.reason}); nothing is expired for this tenant`)
     if (m.value.unsupported.length > 0) errors.push(`maintenance markers of a version this release does not read: ${m.value.unsupported.join(', ')}`)
   }
-  for (const e of errors) console.error(`cron: ${e}`)
+  say('cron', {
+    flush: f.status === 'rejected' ? { ...fault(f.reason) } : { marked: f.value.markers, asked: f.value.shardsAsked, deferred: f.value.deferred, sent: f.value.enqueued.length, unsent: f.value.unsent, failed: f.value.failed.length },
+    maintenance: m.status === 'rejected' ? { ...fault(m.reason) } : { marked: m.value.markers, sent: m.value.enqueued.length, unsent: m.value.unsent, retentionUnreadable: m.value.retentionRefused.length, unreadable: m.value.unsupported.length },
+  }, errors.length > 0 ? 'error' : 'log')
   return { flush: f.status === 'fulfilled' ? f.value : null, maintenance: m.status === 'fulfilled' ? m.value : null, errors }
 }
 
@@ -174,7 +179,7 @@ export default {
     // problem shows in the cron's history as well as in the log.
     ctx.waitUntil(
       handleScheduled(env).then((r) => {
-        if (r.errors.length > 0) throw new Error(`cron: ${r.errors.length} problem(s); first: ${r.errors[0]}`)
+        if (r.errors.length > 0) throw new Error(`cron: ${r.errors.length} problem(s), as the log says`)
       }),
     )
   },

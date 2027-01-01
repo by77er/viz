@@ -118,7 +118,7 @@ describe('what happens without anyone calling it', () => {
     const dead: string[] = []
     const out = await consumeMaintBatch(batch, sim.env, engine, { finish: async () => { throw new Error('ledger unreachable') }, deadLetter: async (_m, reason) => void dead.push(reason) })
     const result = await getQueueResult(batch, ctx)
-    expect(out).toEqual([{ tenant: b!.name, action: 'again', why: 'ledger unreachable' }])
+    expect(out).toEqual([{ tenant: b!.name, action: 'again', why: 'ledger unreachable', fault: { error: 'Error', at: expect.any(String) } }])
     expect(result.retryMessages.map((m) => m.msgId)).toEqual(['x0'])
     expect(result.explicitAcks.sort()).toEqual(['x1', 'x2'])
     expect(dead).toEqual(['not a {tenant} message'])

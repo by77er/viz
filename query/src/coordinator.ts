@@ -19,6 +19,7 @@
  */
 import type { ScanInput } from '../../contracts/engine'
 import type { FileEntry, LiveFile, Plan, Watermark } from '../../contracts/ledger'
+import { say } from '../../contracts/say'
 import { poolMap } from '../../edge/src/route'
 import { checkSignal, signalOfShard, withSignal } from './shards'
 import { ENGINE_LOAD_PREFIX, type FetchRange, type FilePlan, type FileRead, type Foresight, type Grid, type LeafSummary, QueryError, type QueryEngine, type QueryLimits, type QueryStats, type ReadPlan, leafSummary, planBytes, sparseFile } from '../../engine/wasm-query/js/index'
@@ -349,6 +350,28 @@ export function pieces(files: (Pick<FileEntry, 'key' | 'bytes'> | Planned)[], ma
 export class MissingFile extends Error {
   constructor(readonly key: string) {
     super(`data file ${key} is listed by the ledger but is not in R2`)
+  }
+}
+
+/** The data files this isolate has said are missing: each once. */
+const missed = new Set<string>()
+
+/** A query's re-plan bookkeeping: each shard or missing file may send it back to the ledger `MAX_REFUSALS` times. */
+export function refusals(c: Context): { refused: (who: string, why: string) => void; known: Map<string, number> } {
+  const counts = new Map<string, number>()
+  return {
+    known: new Map(),
+    refused: (who, why) => {
+      const n = (counts.get(who) ?? 0) + 1
+      counts.set(who, n)
+      if (n <= MAX_REFUSALS) return
+      // Not a file deleted since an older plan: plan after plan lists it, and it is not in R2.
+      if (who.startsWith('file ') && !missed.has(who) && missed.size < 1000) {
+        missed.add(who)
+        say('file.missing', { tenant: c.tenant, key: who.slice(5) })
+      }
+      throw new ApiError('unavailable', `${why}, and the ledger does not catch up; retry later`)
+    },
   }
 }
 
@@ -1042,13 +1065,7 @@ export async function gather<T>(c: Context, ranges: FetchRange[], reads: FetchRa
   const maxTs = Math.max(...ranges.map((r) => r.maxTs))
 
   const have = new Map<string, Uint8Array>() // files already fetched by an earlier attempt of this query
-  const refusals = new Map<string, number>()
-  const known = new Map<string, number>()
-  const refused = (who: string, why: string): void => {
-    const n = (refusals.get(who) ?? 0) + 1
-    refusals.set(who, n)
-    if (n > MAX_REFUSALS) throw new ApiError('unavailable', `${why}, and the ledger does not catch up; retry later`)
-  }
+  const { refused, known } = refusals(c)
   // What every shard is asked to keep (D48): the hull of the ranges' times, their metric
   // names, the label values every range pins. The engine applies the ranges exactly.
   const filter = tailFilter(ranges)
@@ -1446,13 +1463,7 @@ export async function gatherSeries(c: Context, ranges: FetchRange[], meta: MetaS
   const minTs = Math.min(...ranges.map((r) => r.minTs))
   const maxTs = Math.max(...ranges.map((r) => r.maxTs))
   const have = new Map<string, Uint8Array>()
-  const refusals = new Map<string, number>()
-  const known = new Map<string, number>()
-  const refused = (who: string, why: string): void => {
-    const n = (refusals.get(who) ?? 0) + 1
-    refusals.set(who, n)
-    if (n > MAX_REFUSALS) throw new ApiError('unavailable', `${why}, and the ledger does not catch up; retry later`)
-  }
+  const { refused, known } = refusals(c)
   const filter = tailFilter(ranges)
   let release: (() => void) | undefined
   try {
@@ -1828,13 +1839,7 @@ async function runSplit<T>(
 export async function cardinality(c: Context, start: number, end: number, lookbackStart: number, limit: number): Promise<{ tsdb: string; cardinality: string }> {
   const caps = { maxSeries: c.limits.maxCardinalitySeries, maxPairs: c.limits.maxCardinalityPairs }
   const have = new Map<string, Uint8Array>()
-  const refusals = new Map<string, number>()
-  const known = new Map<string, number>()
-  const refused = (who: string, why: string): void => {
-    const n = (refusals.get(who) ?? 0) + 1
-    refusals.set(who, n)
-    if (n > MAX_REFUSALS) throw new ApiError('unavailable', `${why}, and the ledger does not catch up; retry later`)
-  }
+  const { refused, known } = refusals(c)
   for (;;) {
     checkDeadline(c)
     const snap = await snapshot(c, lookbackStart, end)
