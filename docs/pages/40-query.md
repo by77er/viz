@@ -52,7 +52,7 @@ A query over many series is split over workers by itself. One worker holds at mo
 
 {{block:query-traces}}
 
-`start` and `end` are Unix seconds; the two paths of TraceQL metrics also take Unix nanoseconds and RFC 3339, and `since`, a duration before now, in place of both. Tempo's answers have no envelope, and its errors are plain text.
+`start` and `end` are Unix seconds; the two paths of TraceQL metrics also take Unix nanoseconds and RFC 3339, and `since`, a duration before now, in place of both. A trace comes as JSON, or as protobuf with `Accept: application/protobuf`. Tempo's answers have no envelope, and its errors are plain text.
 
 ```traceql title=TraceQL
 { resource.service.name = "checkout" && span.http.response.status_code >= 500 }

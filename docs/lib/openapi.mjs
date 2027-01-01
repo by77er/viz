@@ -34,7 +34,7 @@ function ownPaths() {
   const paths = {}
   for (const r of ROUTES) {
     const params = r.params.map((x) => ({ name: x.name, in: x.in, required: x.in === 'path' || x.needs === true, description: `${x.description}${LEFT_OUT(x.gives)}`, schema: x.schema }))
-    const description = [r.more, r.not && `Not supported: ${r.not}.`].filter(Boolean)
+    const description = [r.more, r.not && `Not supported: ${unquoted(r.not)}.`].filter(Boolean)
     for (const method of r.methods) {
       // The POST form of a route that has GET too: the same parameters, in a form body.
       const form = method === 'POST' && r.methods.includes('GET')

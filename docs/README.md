@@ -164,7 +164,7 @@ had a module cache of its own:
   test that compares a page with its Markdown found missing on a stage. 36 of 36 the same day, with Send data (D116): how the page says a tenant's limits are
   divided, and that its configuration files are whole. 39 of 39 the same day, with the first steps: the scopes named above a command, the key of Getting
   started and its one line, and the codes of the monitors API. 41 of 41 the same day, with the address of an error: it leads to the row of its code.
-  49 of 49 the same day, with `/openapi.json` as the one description of every route (D124). Generated from it that day and read by what viz did not write:
+  50 of 50 the same day, with `/openapi.json` as the one description of every route (D124). Generated from it that day and read by what viz did not write:
   `redocly lint` finds it valid (nine warnings: four paths that a parameter could stand for, three operations without an error, two nullable types written as it does not like), `openapi-typescript` and
   `tsc --strict` take it, and a client from `openapi-python-client` made 24 calls of the query, trace, log and agent APIs to a stage, each answer read into its class.
   It leaves out the two Remote Write operations and the protobuf bodies, for which it has no support.

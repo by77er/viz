@@ -344,7 +344,7 @@ const BOTH = ['GET', 'POST']
 const GET = ['GET']
 /** A trace by its id: as JSON or as protobuf, and 404 when there is none. */
 const oneTrace = (answer) => ({
-  not: 'q, span pruning',
+  not: '`q`, span pruning',
   more: 'With `Accept: application/protobuf` the answer is protobuf.',
   answers: { 200: { description: 'The trace.', content: { 'application/json': { schema: ref(answer) }, 'application/protobuf': { schema: BINARY } } }, 404: plain('No such trace in the time asked for.') },
 })
@@ -387,14 +387,14 @@ export const ROUTES = [
   metrics('plan', '/api/v1/plan', BOTH, 'What a query would read, without running it', [need('query'), p('time', { gives: 'now' }), p('start', { description: `${TIME} With end and step, in place of time.` }), p('end'), p('step')], 'PlanAnswer', { more: 'viz\'s own; Prometheus has no such path. It takes the parameters of an instant query, or those of a range query.' }),
 
   // Loki's HTTP API: query/src/sigroutes.ts.
-  logs('queryLogs', '/loki/api/v1/query_range', BOTH, 'LogQL over a time range: lines, or a metric', [need('query', { description: 'LogQL.' }), ...lokiRange('an hour before `end`'), p('step', { gives: 'the range over 250', description: `For a metric. ${DURATION}` }), ...LINES], 'LogAnswer', { not: 'interval' }),
+  logs('queryLogs', '/loki/api/v1/query_range', BOTH, 'LogQL over a time range: lines, or a metric', [need('query', { description: 'LogQL.' }), ...lokiRange('an hour before `end`'), p('step', { gives: 'the range over 250', description: `For a metric. ${DURATION}` }), ...LINES], 'LogAnswer', { not: '`interval`' }),
   logs('queryLogMetric', '/loki/api/v1/query', BOTH, 'A LogQL metric at one time', [need('query', { description: 'A LogQL metric query such as sum(count_over_time({service_name="checkout"}[5m])).' }), p('time', { gives: 'now', description: LOKI_TIME })], 'LogAnswer', { more: 'A query for lines is refused here with 400, as in Loki.' }),
   logs('logLabels', '/loki/api/v1/labels', BOTH, 'The names of stream labels', [p('query', { description: 'A stream selector: only the labels of these streams.' }), ...lokiRange('6 hours before `end`')], 'NamesAnswer'),
   logs('logLabelValues', '/loki/api/v1/label/{name}/values', BOTH, 'The values of one stream label', [inPath('name', 'The label.'), p('query', { description: 'A stream selector: only the values in these streams.' }), ...lokiRange('6 hours before `end`')], 'NamesAnswer'),
   logs('logStreams', '/loki/api/v1/series', BOTH, 'The streams that match', [need('match[]', { description: 'A stream selector such as {service_name="checkout"}. It may be given several times.' }), ...lokiRange('6 hours before `end`')], 'SeriesAnswer'),
 
   // Tempo's HTTP API: query/src/sigroutes.ts.
-  traces('searchTraces', '/api/search', GET, 'The traces that match a TraceQL query', [p('q', { gives: 'every trace', description: 'TraceQL.' }), ...TEMPO_RANGE, atMost('20', 'At most this many traces.'), p('spss', { gives: '3', schema: INT, description: 'At most this many spans of each trace.' })], 'TraceSearch', { not: 'search by tags (tags, minDuration, maxDuration)' }),
+  traces('searchTraces', '/api/search', GET, 'The traces that match a TraceQL query', [p('q', { gives: 'every trace', description: 'TraceQL.' }), ...TEMPO_RANGE, atMost('20', 'At most this many traces.'), p('spss', { gives: '3', schema: INT, description: 'At most this many spans of each trace.' })], 'TraceSearch', { not: 'search by tags (`tags`, `minDuration`, `maxDuration`)' }),
   traces('trace', '/api/traces/{id}', GET, 'One trace', TRACE_ID, 'Trace', oneTrace('Trace')),
   traces('traceV2', '/api/v2/traces/{id}', GET, 'One trace, in the form of version 2', TRACE_ID, 'TraceV2', oneTrace('TraceV2')),
   traces('traceTags', '/api/search/tags', GET, 'The names of attributes', [TAG_SCOPE, ...TEMPO_RANGE, every], 'TagNames'),
