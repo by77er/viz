@@ -751,7 +751,7 @@ exist, what can each do, which are in use, and how do I make, retire or replace 
 - **The list**, in control's order (oldest first, every page followed). Each row shows:
   - the name ("(this tab)" for the key the tab is signed in with, found by its public part; "(an
     agent)" for an agent's key);
-  - what it can do, in words ("Read metrics, Send data");
+  - what it can do, in words ("Read your metrics; Send data"): those of `contracts/oauth.ts` where an application can have the scope too;
   - the public part `viz_<keyId>`;
   - created when and by whom;
   - **last data use**: an age where the data path reports one (control's `usage`), otherwise "Not
