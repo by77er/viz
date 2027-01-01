@@ -7427,11 +7427,20 @@ it, one trace, its logs, and back.
    for it. One instant has one value a series. A series unlike its peers is "far from the other
    series": the comparison is within one answer and is no finding. What is only counted is named, up
    to three kinds; the children of a span are grouped as the summary groups spans, failed ones first;
-   a trace that says what the one above it says is an id, a start and a duration. Points stand at
+   a trace that says what the one above it says is an id, a start and a duration, and how long the spans
+   that matched took where that differs. Points stand at
    their time of day. `increase()`, the status `unset` and the library that recorded a span are
    explained in the answers that have them. The structured copy keeps its fields. Adding the points
    of a bucket up instead would be wrong for everything but a count, and this server does not know
    which query is one.
+   **What was not read is said, whether or not something read shows that it is there.** A trace asked for
+   with `at` is read two hours to each side, so every view says in its first line that no other part was looked
+   for; a search proposes no `at` for a trace longer than that. An empty answer names the time it
+   looked at when that is not the range (an instant, an `offset`, windows shorter than the step) and says of the
+   range only what was looked up. TraceQL's points stand at multiples of the step and the range is not
+   widened to them, so the answer says how much of its step the first and the last one hold: a wider range would
+   count what nobody asked about. Log lines too large for one answer are asked for once more, a quarter as
+   many, and the answer says so: a refusal would name a shorter range, and the lines of that range can be as large.
 
 Hints stay closed-world (D105): every tool reads only the tenant's own store. That log text can
 have been written by a stranger is what the marking is for, and it was already true of a label.
