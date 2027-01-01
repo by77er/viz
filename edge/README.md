@@ -1111,7 +1111,8 @@ counts and the unit `1/s` taken back in a copy, none is, for seeds 1 and 2 (10,4
 
 **Decode time**, ordinary bodies of 8,200 items, lower quartile of 30 runs taken by turns with `main` (measured here, load 1 to 3): OTLP logs 25.6 ms and 26.8 ms on `main`, as JSON
 48.8 and 49.3; Loki push 11.8 and 11.1, as JSON 13.3 and 13.0; spans 41.2 and 41.2. Only Loki's push in protobuf is slower by more than `main` differs from itself (0.1 to 1.5 ms), by 0.7 ms in
-8,200 entries.
+8,200 entries. Long values, the counts of events and links and the scope's checked list, which came after, change nothing of it:
+in four processes of each, by turns, spans 41.9 to 48.0 ms (41.4 to 47.9 before them) and OTLP logs 26.5 to 28.4 (25.8 to 29.7).
 
 `npx vitest run --maxWorkers=2` with a fresh `--fsModuleCachePath`, 2027-01-01, with long values and the counts of events and links: 330 of 330; `tsc` clean. Real senders with the files of "Send data" as printed
 (Prometheus, the Collector, Alloy, Promtail; `e2e/suites/ingest-senders.e2e.mjs`) against a whole viz on this machine: 5 of 5.
