@@ -607,6 +607,103 @@ describe('the end of an alert, when groups or routes change', () => {
   })
 })
 
+describe('a route is the same one wherever it stands in its list', () => {
+  const route = (alertname: string, receiver: string, more: Record<string, unknown> = {}) => ({ receiver, match: { alertname }, ...more })
+  const none = { receiver: 'b', match: { alertname: 'Nothing' } }
+  const tree = (...routes: Record<string, unknown>[]) => named({ ops: ['ops'], a: ['a'], b: ['b'] }, 'ops', { routes })
+  const over = (alertname: string): AlertUpdate => ({ ...down(world.now, 'm_1', { alertname }), status: 'resolved', endsAt: world.now })
+  const start = async (cfg: unknown, ...names: string[]) => {
+    const tenant = newTenant('dest')
+    const [stub, w] = [notifierStub(tenant), tenantWorld(tenant)]
+    ok(await stub.setConfig(tenant, cfg))
+    const s = {
+      stub, w,
+      ingest: async (...u: AlertUpdate[]) => ok(await stub.ingest(tenant, `${tenant}/0`, u)),
+      save: async (next: unknown) => ok(await stub.setConfig(tenant, next)),
+      until: (sec: number) => runNotifierUntil(stub, tenant, T0 + sec * SEC),
+      said: () => w.received.map((r) => `${new URL(r.url).hostname.split('.')[0]}: ${(r.body as WebhookPayload).alerts.map((x) => `${x.status} ${x.labels.alertname}`).sort().join(', ')}`),
+      names: () => w.received.map((r) => (r.body as WebhookPayload).groupKey),
+      sql: (q: string) => runInDurableObject(stub, (_i, st) => st.storage.sql.exec(q).toArray()),
+      keys: async () => (await s.sql(`SELECT gkey FROM agg_group ORDER BY gkey`)).map((x) => x.gkey),
+    }
+    await s.ingest(...names.map((alertname) => down(world.now, 'm_1', { alertname })))
+    await s.until(0)
+    return s
+  }
+
+  it('another one in front of it, and gone again: nobody is told anything for it, and the end comes under the name that the beginning had', async () => {
+    const s = await start(tree(route('One', 'a'), route('Two', 'b')), 'One', 'Two', 'Three')
+    const first = ['a: firing One', 'b: firing Two', 'ops: firing Three']
+    expect(s.said().sort()).toEqual(first)
+    await s.until(30)
+    await s.save(tree(none, route('One', 'a'), route('Two', 'b')))
+    // Under the keys that an earlier release would look for.
+    expect(await s.keys()).toEqual(['{}/{alertname="One"}/1:{alertname="One"}', '{}/{alertname="Two"}/2:{alertname="Two"}', '{}:{alertname="Three"}'])
+    await evictDurableObject(s.stub)
+    await s.until(200)
+    await s.save(tree(route('Two', 'b'), route('One', 'a')))
+    await s.until(400)
+    await s.save(tree(route('One', 'a'), route('Two', 'b')))
+    await s.until(600)
+    expect(s.said().sort()).toEqual(first)
+    await s.ingest(over('One'))
+    await s.until(700)
+    expect(s.said().slice(3)).toEqual(['a: resolved One'])
+    expect(s.names()[3]).toBe('{}/{alertname="One"}:{alertname="One"}')
+    expect(s.names()).toContain(s.names()[3])
+    // The repeat is where it was.
+    await s.until(4 * 3600 + 60)
+    expect(s.said().slice(4).sort()).toEqual(['b: firing Two', 'ops: firing Three'])
+    expect(s.w.received.slice(4).map((r) => r.at - T0)).toEqual([4 * 3600 * SEC, 4 * 3600 * SEC])
+  })
+
+  it('so is one under it, and what waits for its destination goes along', async () => {
+    const s = await start(tree({ receiver: 'a', match: { zone: 'z' }, routes: [] }))
+    const inner = (...routes: Record<string, unknown>[]) => tree(none, { receiver: 'a', match_re: { alertname: 'O.*' }, routes })
+    await s.save(inner(route('One', 'b')))
+    s.w.respond = () => 503
+    await s.ingest(down(world.now, 'm_1', { alertname: 'One' }))
+    await s.until(0)
+    await s.save(tree({ receiver: 'a', match_re: { alertname: 'O.*' }, routes: [none, route('One', 'b')] }))
+    s.w.respond = () => 200
+    await s.until(600)
+    expect(new Set(s.said())).toEqual(new Set(['b: firing One']))
+    // One notification, tried until it was taken: no other took its place.
+    expect(new Set(s.w.received.map((r) => `${r.key} ${r.raw}`)).size).toBe(1)
+    expect(await s.sql(`SELECT id FROM outbox`)).toEqual([])
+    expect(await s.keys()).toEqual(['{}/{alertname=~"O.*"}/0/{alertname="One"}/1:{alertname="One"}'])
+  })
+
+  it('of two with the same matchers each keeps its own: the first goes, and its destination hears the end that it was owed', async () => {
+    const [x, y] = [route('One', 'a', { continue: true }), route('One', 'b', { continue: true })]
+    const s = await start(tree(x, y), 'One')
+    expect(s.said().sort()).toEqual(['a: firing One', 'b: firing One'])
+    expect(s.names().sort()).toEqual(['{}/{alertname="One"}/1:{alertname="One"}', '{}/{alertname="One"}:{alertname="One"}'])
+    await s.save(tree(y, x))
+    await s.until(120)
+    expect(s.said()).toHaveLength(2)
+    await s.save(tree(x, y))
+    await s.until(150)
+    await s.ingest(over('One'))
+    await s.save(tree(y))
+    await s.until(300)
+    expect(s.said().slice(2).sort()).toEqual(['a: resolved One', 'b: resolved One'])
+    expect(await s.sql(`SELECT gkey FROM outbox UNION SELECT gkey FROM agg_group`)).toEqual([])
+  })
+
+  it('a group that an earlier release began keeps the name that its destinations know', async () => {
+    const s = await start(tree(none, route('One', 'a')), 'One')
+    await s.sql(`UPDATE agg_group SET body = json_remove(body, '$.name')`)
+    await evictDurableObject(s.stub)
+    await s.save(tree(none, none, route('One', 'a')))
+    await s.save(tree(route('One', 'a')))
+    await s.ingest(over('One'))
+    await s.until(300)
+    expect(s.said()).toEqual(['a: firing One', 'a: resolved One'])
+    expect(s.names()[1]).toBe('{}/{alertname="One"}/1:{alertname="One"}')
+  })
+})
+
 describe('a notification an earlier release left waiting', () => {
   it('its address was replaced since: the new one gets a notification of its own', async () => {
     const s = await waiting(config([{ url: hook('old') }]))

@@ -7072,6 +7072,10 @@ notifications with the reason.
    is decided is sent, and pauses end. Only what goes to the same address waits. When a group looks does
    not change: a change that comes a moment after its turn is told at the next one, a `group_interval`
    later, as in Alertmanager.
+8. **A route is the same one wherever it stands in its list.** When another is put in front of it or taken
+   away, its groups go along, with what they have told and what waits. It is known by its matchers and by
+   the route it is under; of several with the same matchers, the one with the same receiver is meant. The
+   `groupKey` in a message does not hold the place either.
 
 **Why.** A receiver that is deployed, restarts or is down for ten minutes is an ordinary day. A log that
 holds a notification from the moment it is decided says that somebody was told when nobody was, and has
@@ -7107,7 +7111,9 @@ the old entry, and a receiver that refuses that is never told. (h) For point 7, 
 on by themselves: it is less code, but what keeps an object in memory then is not written down by
 Cloudflare for a request that no event waits for, and an alarm that waits can be tested. (i) An object for each
 destination: nobody shares anything, for one more object to call, store for and keep in step with the settings
-for each address.
+for each address. (j) For point 8, leave the place out of the stored keys: one change of all keys at a release,
+which a rollback would undo by telling everything again, and two routes with the same matchers would still
+have to be told apart. So the keys stay as they are and change with the settings.
 
 **Cost, modelled.** An address that is gone for good is tried about 11,500 times a month (every 2.5 to
 5 minutes): 5 to 8 rows written for each, and up to `timeout` of the object's time. At 2026 list prices
@@ -7120,7 +7126,8 @@ the address is switched off and its owner told by another way); receivers need e
 the state (then a log of changes to read, not more messages).
 
 **Storage.** A nullable column, `outbox.about` (schema version 2 of `ruler.Notifier`, `readableFrom`
-1), two rows of `meta` (k `failing`, `sending`), `at` and `maybe` in the entries of a group's log. A row of an
+1), two rows of `meta` (k `failing`, `sending`), `at` and `maybe` in the entries of a group's log, and `name` in a group: the `groupKey` that its
+destinations know. A group that an earlier release began has none and keeps the one it had, with the place. A row of an
 earlier release has no `about`: its destination may have heard anything, so the end of its alerts is
 told, and one that was given up on is tried again if its alert still fires. After a rollback the
 earlier release reads the log as if everything in it had been told, and tries what waits until

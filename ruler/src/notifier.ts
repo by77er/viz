@@ -28,11 +28,13 @@ import {
 import { CONTROL_SERVICE_VERSION, type NotificationTarget, type NotificationTargetResult, type TenantServiceRpc } from '../../contracts/control'
 import {
   addressesOf,
+  carried,
   compileConfig,
   compileSilenceMatchers,
   effectiveConfig,
   groupKey,
   groupLabels,
+  groupName,
   inhibitors,
   keepSecrets,
   matchRoutes,
@@ -147,7 +149,10 @@ interface LogEntry {
 }
 
 interface GroupBody {
+  /** `Route.key` of its route, and the beginning of the key it is stored under. */
   routeKey: string
+  /** What its destinations know it by (`groupName`), for as long as it lasts. Absent in one that an earlier release began: then it is the key that it had there. */
+  name?: string
   receiver: string
   labels: Labels
   createdAt: number
@@ -289,6 +294,8 @@ type Answer =
 /** Whether alerts that fire at a tick mute one with these labels. */
 type Inhibition = (labels: Labels, tick: number) => boolean
 
+/** What the destinations of a group know it by. */
+const nameOf = (g: { key: string; body: GroupBody }): string => g.body.name ?? g.key
 const slot = (gkey: string, integration: string): string => `${gkey}\n${integration}`
 const same = (a: string[], b: string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i])
 const union = (a: string[], b: string[]): string[] => (b.length === 0 ? a : [...new Set([...a, ...b])].sort())
@@ -720,6 +727,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   private adopt(cfg: CompiledConfig | null, unusable: boolean, now: number): void {
     const t = this.tenant
     const before = this.cfg
+    if (before && cfg) this.carryGroups(before, cfg)
     if (cfg) this.lastWords(cfg, now)
     const bodies = this.storedGroups()
     for (const [key, { body }] of this.groups) (bodies.get(key) as GroupBody).receiver = body.receiver
@@ -761,6 +769,41 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
     for (const [url, f] of this.failing) this.failing.set(url, { ...f, next: now })
     this.putFailing()
     this.forgetFailures()
+  }
+
+  /**
+   * Inside a transaction, before the config changes to `next`: a route whose place in its list changes
+   * takes its groups along, with what they have told and what waits for them. Their stored keys hold
+   * the place, as they always have, so that an earlier release finds them too.
+   */
+  private carryGroups(before: CompiledConfig, next: CompiledConfig): void {
+    const to = carried(before.root, next.root)
+    const moved = new Map<string, string>()
+    for (const g of this.groups.values()) {
+      const route = to.get(g.route.key)
+      if (route !== undefined && route !== g.route.key) moved.set(g.key, `${route}${g.key.slice(g.route.key.length)}`)
+    }
+    if (moved.size === 0) return
+    const t = this.tenant
+    // What is left of a route that goes does not pass for the one that takes its place.
+    for (const key of new Set(moved.values())) if (!moved.has(key)) moved.set(key, `${key} (gone)`)
+    // Two can change places, so all of them leave before the first one arrives.
+    for (const key of moved.keys()) this.exec(`DELETE FROM agg_group WHERE tenant = ? AND gkey = ?`, t, key)
+    for (const row of this.exec<{ id: number; gkey: string }>(`SELECT id, gkey FROM outbox WHERE tenant = ?`, t)) {
+      const key = moved.get(row.gkey)
+      if (key !== undefined) this.exec(`UPDATE outbox SET gkey = ? WHERE tenant = ? AND id = ?`, key, t, row.id)
+    }
+    const groups = [...this.groups.values()]
+    this.groups.clear()
+    for (const g of groups) {
+      const key = moved.get(g.key)
+      if (key !== undefined) {
+        g.body = { ...g.body, routeKey: to.get(g.route.key) ?? g.body.routeKey, name: nameOf(g) }
+        g.key = key
+        this.putGroup(g)
+      }
+      this.groups.set(g.key, g)
+    }
   }
 
   /**
@@ -884,7 +927,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
         // Alertmanager: a new group waits `group_wait`, unless the alert has already been
         // firing for longer than that, in which case it is flushed at once.
         const anchor = a.startsAt + route.groupWaitMs < now ? now : now + route.groupWaitMs
-        g = { key, route, body: { routeKey: route.key, receiver: route.receiver, labels, createdAt: now, anchor, log: {} }, members: new Set() }
+        g = { key, route, body: { routeKey: route.key, name: groupName(route, labels), receiver: route.receiver, labels, createdAt: now, anchor, log: {} }, members: new Set() }
         this.putGroup(g)
         this.groups.set(key, g)
       }
@@ -1033,11 +1076,11 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
   }
 
   /** The idempotency key of a decision. Deterministic and independent of attempts: the same decision always yields it. */
-  private idemKey(gkey: string, group: GroupBody, integration: string, e: LogEntry): string {
+  private idemKey(key: string, group: GroupBody, integration: string, e: LogEntry): string {
     const state = hash64(`${e.firing.join(',')}|${e.resolved.join(',')}`)
     // `createdAt` tells apart two lives of the same group key: the log, and with it `n`, starts
     // again when a group empties and is later recreated.
-    const seed = `${this.tenant}\n${group.receiver}\n${integration}\n${gkey}\n${group.createdAt}\n${state}\n${e.n}`
+    const seed = `${this.tenant}\n${group.receiver}\n${integration}\n${nameOf({ key, body: group })}\n${group.createdAt}\n${state}\n${e.n}`
     return hash64(seed) + hash64(`viz-notification\n${seed}`)
   }
 
@@ -1083,7 +1126,7 @@ export class Notifier extends DurableObject<NotifierEnv> implements NotifierRpc 
           const isFiring = this.firingAsOf(a, tick)
           return { fingerprint: fp, labels: a.labels, annotations: a.annotations, status: isFiring ? 'firing' : 'resolved', startsAt: a.startsAt, endsAt: isFiring ? null : a.endsAt, value: a.value }
         })
-        const group = { groupKey: g.key, receiver: g.route.receiver, groupLabels: g.body.labels, externalUrl: cfg.externalUrl }
+        const group = { groupKey: nameOf(g), receiver: g.route.receiver, groupLabels: g.body.labels, externalUrl: cfg.externalUrl }
         const cap = integration.maxAlerts > 0 ? Math.min(integration.maxAlerts, DEFAULT_NOTIFIER_LIMITS.maxPayloadAlerts) : DEFAULT_NOTIFIER_LIMITS.maxPayloadAlerts
         const idem = this.idemKey(g.key, g.body, integration.key, entry)
         // Built once, here, and stored: every attempt sends these bytes.

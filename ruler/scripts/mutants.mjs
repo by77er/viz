@@ -74,7 +74,7 @@ export const MUTANTS = [
   },
   {
     name: 'wrong group key (group labels left out of the key)',
-    edits: one('src/amconfig.ts', "return `${route.key}:{${Object.keys(group).sort().map((n) => `${n}=${JSON.stringify(group[n])}`).join(',')}}`", 'return `${route.key}:{}`'),
+    edits: one('src/amconfig.ts', 'return `${route.key}:${labelSet(group)}`', 'return `${route.key}:{}`'),
     tests: ['test/notifier.test.ts'],
   },
   {
@@ -2446,6 +2446,36 @@ export const MUTANTS = [
     name: 'sending: a change while a request is out leaves an alarm for later, and the request may be lost',
     edits: one('src/notifier.ts', 'const at = this.out.size > 0 ? now : Math.max(this.nextAt(now), notBefore)', 'const at = Math.max(this.nextAt(now, this.isDue(now)), notBefore)'),
     tests: ['test/delivery.test.ts'],
+  },
+  {
+    name: 'routes: a route that moves in its list begins anew',
+    edits: one('src/notifier.ts', 'if (before && cfg) this.carryGroups(before, cfg)', ''),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'routes: what waits stays behind when its route moves',
+    edits: one('src/notifier.ts', 'if (key !== undefined) this.exec(`UPDATE outbox SET gkey', 'if (key === undefined) this.exec(`UPDATE outbox SET gkey'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'routes: what is left of a route that goes passes for the one that takes its place',
+    edits: one('src/notifier.ts', 'for (const key of new Set(moved.values())) if (!moved.has(key)) moved.set(key, `${key} (gone)`)', ''),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'routes: a receiver sees the place of a route in its list',
+    edits: one('src/notifier.ts', 'name: groupName(route, labels), receiver', 'name: key, receiver'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'routes: a group of an earlier release gets another name when its route moves',
+    edits: one('src/notifier.ts', 'to.get(g.route.key) ?? g.body.routeKey, name: nameOf(g)', 'to.get(g.route.key) ?? g.body.routeKey, name: g.body.name ?? key'),
+    tests: ['test/destinations.test.ts'],
+  },
+  {
+    name: 'routes: of two routes with the same matchers the one that stands first is taken, whatever its receiver',
+    edits: one('src/amconfig.ts', '[(a: Route, b: Route) => a.receiver === b.receiver, () => true]', '[() => true]'),
+    tests: ['test/destinations.test.ts'],
   },
 ]
 if (process.argv.includes('--check')) (await import('../../deploy/ci/mutants-check.cjs')).default(source, MUTANTS.map((m) => ({ name: m.name, edits: m.edits.map((e) => [e.file, e.find, e.replace]) })))

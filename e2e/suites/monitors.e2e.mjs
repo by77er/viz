@@ -898,7 +898,7 @@ describe('notifications', { concurrency: true }, () => {
 describe('notifications, one test at a time', () => {
   before(configured)
 
-  test('MON-51 a route added to the notifier config does not send the messages of the other routes again', { skip: needsSink, todo: "MON-F6: a route's place in the list is part of its groups' identity, so every firing alert of the routes after the new one is sent again, under a new Idempotency-Key" }, async () => {
+  test('MON-51 a route added to the notifier config does not send the messages of the other routes again', { skip: needsSink }, async () => {
     const g = await ring('steady', ['a', 'b', 'c'], () => true)
     await g.reached(1)
     assert.deepEqual(said(await got('steady')).sort(), ['firing a', 'firing b', 'firing c'])

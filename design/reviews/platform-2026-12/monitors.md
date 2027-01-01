@@ -220,6 +220,7 @@ c98a86f.
 - **Cause:** a route's key ends in its place in the list (`ruler/src/amconfig.ts:194`), and a group with an unknown key
   is new.
 - **Fix:** number only routes that are otherwise the same. Small.
+- **Repaired** (D112, point 8): the groups of a route go along when its place changes, with what they have told.
 
 ### MON-F7, major: a seasonal monitor with default parameters locks its group
 
