@@ -1,10 +1,15 @@
 import { ASIDE_VERSION, type AsideMeta, asideBatchPrefix, asideKey, isEmptyBatch } from '../../contracts/aside'
 import { TENANT_ID } from '../../contracts/ledger'
 import { iso } from '../../contracts/say'
-import { type FlushEngine, type FlushEnv, encodeAs, signalOf } from './flush'
+import { EngineError } from '../../engine/wasm/js/index'
+import { type FlushEngine, type FlushEnv, committedWatermark, encodeAs, signalOf } from './flush'
 import { hex } from './keys'
 
-/** Whether this engine reads the batch, tried by encoding it alone. Costs what the flush of it does. */
+/**
+ * Whether this engine reads the batch, tried by encoding it alone. Costs what the flush of it does. Only what the
+ * engine itself refuses (`EngineError`) cannot be read: an engine that fails in any other way has said nothing of
+ * the batch, and its exception goes through.
+ */
 export function readable(engine: FlushEngine, payload: Uint8Array): boolean {
   if (isEmptyBatch(payload)) return true
   const signal = signalOf(payload)
@@ -15,7 +20,8 @@ export function readable(engine: FlushEngine, payload: Uint8Array): boolean {
   try {
     encoder([payload])
     return true
-  } catch {
+  } catch (e) {
+    if (!(e instanceof EngineError)) throw e
     return false
   }
 }
@@ -31,7 +37,7 @@ export type SetAsideResult =
   | { status: 'newer_format' }
   /** The stream is another incarnation than the one named (0: there is none). */
   | { status: 'incarnation_mismatch'; incarnation: number }
-  /** No such batch, or its rows are in files. */
+  /** No such batch, or its rows are in files, the ledger's log told of them or not yet. */
   | { status: 'not_held' }
   /** The shard holds other bytes than it gave a moment ago. Nothing was changed; look again. */
   | { status: 'changed' }
@@ -39,8 +45,9 @@ export type SetAsideResult =
 /**
  * Set one batch aside that cannot be read, so that its stream goes on: its bytes go to R2 as they are, then
  * the shard puts an empty batch in its place, and says what is lost. Only ever asked for by a person: a
- * batch may be unreadable for a release that is being rolled back. What can be read is refused.
- * It may stop anywhere and be called again; nothing leaves the shard before it is in R2.
+ * batch may be unreadable for a release that is being rolled back. What can be read is refused, and so is
+ * what the ledger has: the shard learns of that only once it is logged. An engine, a ledger or an R2 that fails
+ * rejects the call, and nothing was changed. It may stop anywhere and be called again; nothing leaves the shard before it is in R2.
  */
 export async function setAside(env: FlushEnv, engine: FlushEngine, tenant: string, shardName: string, incarnation: number, seq: number): Promise<SetAsideResult> {
   if (!TENANT_ID.test(tenant)) throw new Error('flush: tenant id must match [A-Za-z0-9_-]{1,64}')
@@ -56,6 +63,10 @@ export async function setAside(env: FlushEnv, engine: FlushEngine, tenant: strin
   const { payload, rows, at } = held
   if (payload[0] === 0x56 && payload[1] === 0x5a && payload[2] === 0x42 && payload[3]! > 0x31 && payload[3]! <= 0x39) return { status: 'newer_format' }
   if (readable(engine, payload)) return { status: 'readable' }
+  const committed = await committedWatermark({ ledger: env.LEDGER.get(env.LEDGER.idFromName(tenant)), shardName })
+  // The ledger knows a later incarnation: the shard's storage is older than what is filed, and what became of this batch is not known.
+  if (committed && committed.incarnation > incarnation) return { status: 'incarnation_mismatch', incarnation: committed.incarnation }
+  if (committed && committed.incarnation === incarnation && seq <= committed.seq) return { status: 'not_held' }
   const digest = await crypto.subtle.digest('SHA-256', payload)
   const sha256 = hex(digest)
   const key = asideKey(cell, tenant, shardName, incarnation, seq, sha256)

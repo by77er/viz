@@ -12,7 +12,7 @@ import { type Line, listen } from '../../contracts/test/listen'
 import { encodeLogBatch, encodeSpanBatch, id } from '../../engine/wasm/test/signal'
 import { encodeBatch } from '../../engine/wasm/test/vzb1'
 import type { Shard } from '../../shard/src/shard'
-import { engine, flushTenant, setAside } from '../src/index'
+import { type FlushEngine, engine, flushTenant, readable, setAside } from '../src/index'
 import { type Sample, Sent, T0, append, flushSettled, ledgerStub, listKeys, loseLedgerStorage, read, sha256Hex, shardStub, stream } from './helpers'
 
 const samples = (k: number, n = 3): Sample[] => Array.from({ length: n }, (_, i) => ({ labels: { __name__: 'up', job: `j${k}` }, ts: T0 + k * 60_000 + i * 1_000, value: k * 10 + i }))
@@ -33,6 +33,14 @@ async function heard<T>(f: () => Promise<T>): Promise<{ result: T; lines: Line[]
     l.stop()
   }
 }
+/** The engine, whose first `n` encodes of metrics fail as an instance does that did not start: it has not looked at the batch. */
+const failing = (n: number): FlushEngine => {
+  let calls = 0
+  return { ...engine, encodeSegment: (b: Uint8Array[]) => {
+    if (calls++ < n) throw new RangeError('WebAssembly.Instance(): not started')
+    return engine.encodeSegment(b)
+  } }
+}
 const asideOf = (tenant: string) => listKeys(asidePrefix(env.CELL, tenant))
 
 describe('a batch that cannot be read', () => {
@@ -47,6 +55,7 @@ describe('a batch that cannot be read', () => {
     await shard.seal(tenant)
     const incarnation = await incarnationOf(shard, tenant)
     const bad = await damage(shard, tenant, 2)
+    const sealed = (await shard.pendingSegments(tenant))[0]!
 
     await expect(read(tenant, [shardName])).rejects.toThrow()
     // The flush says which batch it is, and files nothing from there on.
@@ -58,6 +67,8 @@ describe('a batch that cannot be read', () => {
     expect(result).toMatchObject({ status: 'ok', rows: 5, bytes: bad.byteLength })
     const key = (result as { key: string }).key
     expect(await asideOf(tenant)).toEqual([key])
+    // The sealed segment holds 5 rows less, and the bytes of an empty batch in place of the others.
+    expect(await shard.pendingSegments(tenant)).toMatchObject([{ ...sealed, rows: sealed.rows - 5, bytes: sealed.bytes - bad.byteLength + 16 }, { seqLo: 4 }])
     const kept = (await env.BUCKET.get(key))!
     expect(new Uint8Array(await kept.arrayBuffer())).toEqual(bad)
     expect(kept.customMetadata).toEqual({ v: '1', shard: shardName, incarnation: String(incarnation), seq: '2', rows: '5', received: (result as { received: string }).received })
@@ -146,6 +157,96 @@ describe('a batch that cannot be read', () => {
     expect(await shard.setAside(tenant, incarnation, 1, { sha256: await sha256Hex(new Uint8Array(3)), key: 'k' })).toEqual({ status: 'changed' })
     expect(await shard.heldBatch(tenant, incarnation, 1)).toMatchObject({ status: 'ok', payload: bad })
     expect(await setAside(env, engine, tenant, shardName, incarnation, 1)).toMatchObject({ status: 'ok' })
+  })
+
+  it('an engine that fails has said nothing of a batch: the flush fails as a whole and names none, and nothing is set aside', async () => {
+    const { tenant, shardName, shard } = stream('aside')
+    const sent = new Sent()
+    await append(shard, tenant, samples(1), sent)
+    await append(shard, tenant, samples(2), sent)
+    await shard.seal(tenant)
+    const incarnation = await incarnationOf(shard, tenant)
+    for (const n of [1, 99]) {
+      await expect(flushTenant(env, failing(n), tenant, shardName), `${n}`).rejects.toThrow('not started')
+      await expect(setAside(env, failing(n), tenant, shardName, incarnation, 1), `${n}`).rejects.toThrow('not started')
+    }
+    // Nor does it say that a damaged one is readable.
+    const good = await shard.heldBatch(tenant, incarnation, 2)
+    if (good.status !== 'ok') throw new Error(good.status)
+    const bad = await damage(shard, tenant, 2, (b) => b.map((x, i) => (i < 8 ? x : 0xff)))
+    expect(readable(engine, bad)).toBe(false)
+    await expect(setAside(env, failing(1), tenant, shardName, incarnation, 2)).rejects.toThrow('not started')
+    expect(await shard.heldBatch(tenant, incarnation, 2)).toMatchObject({ status: 'ok', payload: bad })
+    await damage(shard, tenant, 2, () => good.payload)
+    expect(await asideOf(tenant)).toEqual([])
+    expect((await read(tenant, [shardName])).canon).toEqual(sent.canon())
+    expect(await flushSettled(env, engine, tenant, shardName)).toMatchObject({ status: 'ok', recordedThrough: 2 })
+    // An engine that has no encoder for a signal cannot tell either.
+    expect(readable({ ...engine, encodeSpans: undefined }, encodeSpanBatch([], [{ entry: 7, traceId: id(16, 1), spanId: id(8, 1), start: 1n, end: 2n, name: 'n' }]))).toBe(true)
+  })
+
+  it('an engine that makes no file of a batch with rows: the unit does not say that it is empty, the ledger refuses it, and the shard keeps the rows', async () => {
+    const { tenant, shardName, shard } = stream('aside')
+    const sent = new Sent()
+    await append(shard, tenant, samples(1), sent)
+    await shard.seal(tenant)
+    expect(await flushTenant(env, { ...engine, encodeSegment: () => [] }, tenant, shardName)).toMatchObject({ status: 'error', reason: 'invalid_unit' })
+    expect(await flushSettled(env, engine, tenant, shardName)).toMatchObject({ status: 'ok', recordedThrough: 1 })
+    expect((await read(tenant, [shardName])).canon).toEqual(sent.canon())
+  })
+
+  it('what the ledger has is not lost: it is asked before anything is changed, and if it does not answer nothing is', async () => {
+    const { tenant, shardName, shard, ledger } = stream('aside')
+    const sent = new Sent()
+    await append(shard, tenant, samples(1), sent)
+    await shard.seal(tenant)
+    // Admitted and not logged yet, so the shard does not know.
+    expect(await flushTenant(env, engine, tenant, shardName)).toMatchObject({ awaitingLog: true, recordedThrough: 0 })
+    const incarnation = await incarnationOf(shard, tenant)
+    await append(shard, tenant, samples(2))
+    const bad = await damage(shard, tenant, 1)
+    await damage(shard, tenant, 2)
+    const { result, lines } = await heard(() => setAside(env, engine, tenant, shardName, incarnation, 1))
+    expect([result, lines]).toEqual([{ status: 'not_held' }, []])
+    expect(await shard.heldBatch(tenant, incarnation, 1)).toMatchObject({ status: 'ok', payload: bad })
+    const silent = { ...env, LEDGER: { idFromName: (n: string) => n, get: () => ({ plan: async () => { throw new Error('the ledger does not answer') } }) } } as unknown as typeof env
+    await expect(setAside(silent, engine, tenant, shardName, incarnation, 2)).rejects.toThrow('does not answer')
+    expect(await shard.heldBatch(tenant, incarnation, 2)).toMatchObject({ status: 'ok', rows: 3 })
+    expect(await asideOf(tenant)).toEqual([])
+    // The batch after it is in no file.
+    expect(await setAside(env, engine, tenant, shardName, incarnation, 2)).toMatchObject({ status: 'ok' })
+    await flushSettled(env, engine, tenant, shardName)
+    expect((await read(tenant, [shardName])).canon).toEqual(sent.canon())
+    // A ledger that has gone on to a later incarnation of the stream: the shard's storage is not the newest.
+    await append(shard, tenant, samples(3))
+    await damage(shard, tenant, 3)
+    await ledger.registerStream({ shard: shardName, incarnation: incarnation + 1 })
+    expect(await setAside(env, engine, tenant, shardName, incarnation, 3)).toEqual({ status: 'incarnation_mismatch', incarnation: incarnation + 1 })
+  })
+
+  it('the shard looks again once it has the digest: a stream that was replaced, flushed or changed meanwhile is left as it is', async () => {
+    type Live = { streams: Map<string, { incarnation: number; recordedThrough: number }> }
+    for (const [what, meanwhile, status] of [
+      ['replaced', (i: Live, t: string) => void i.streams.get(t)!.incarnation++, 'incarnation_mismatch'],
+      ['flushed', (i: Live, t: string) => void (i.streams.get(t)!.recordedThrough = 1), 'not_held'],
+      ['changed', (_i: Live, t: string, state: DurableObjectState) => void state.storage.sql.exec(`UPDATE batch SET payload = ? WHERE tenant = ? AND seq = 1`, new Uint8Array(7), t), 'not_held'],
+    ] as const) {
+      const { tenant, shard } = stream('aside')
+      await append(shard, tenant, samples(1))
+      const incarnation = await incarnationOf(shard, tenant)
+      const bad = await damage(shard, tenant, 1)
+      const sha256 = await sha256Hex(bad)
+      const { result, lines } = await heard(() => runInDurableObject(shard, async (i: Shard, state) => {
+        // The call reads the batch before its first await, and the digest takes longer than this line.
+        const asked = i.setAside(tenant, incarnation, 1, { sha256, key: 'k' })
+        meanwhile(i as unknown as Live, tenant, state)
+        return { r: await asked, held: new Uint8Array(state.storage.sql.exec(`SELECT payload FROM batch WHERE tenant = ? AND seq = 1`, tenant).one().payload as ArrayBuffer) }
+      }))
+      expect(result.r.status, what).toBe(status)
+      expect(result.held, what).toEqual(what === 'changed' ? new Uint8Array(7) : bad)
+      expect(lines, what).toEqual([])
+      await evictDurableObject(shard)
+    }
   })
 
   it('spans and logs: the empty batch is of the stream\'s signal, and every reader takes it', async () => {
