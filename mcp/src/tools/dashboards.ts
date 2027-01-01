@@ -83,6 +83,7 @@ export const searchDashboards: ToolDef = {
       header: `search_dashboards: ${Number(r.body.total)} dashboard(s) match; this page holds up to ${limit}.\nColumns: id | title | tags | panels | revision | last changed | intent\n`,
       items,
       offset: skip,
+      cursorAt: longestCursor(remote, nextRemote),
       meta: { total: Number(r.body.total) },
     })
     // Continue within this remote page, or move to the next one.
@@ -94,13 +95,17 @@ export const searchDashboards: ToolDef = {
   },
 }
 
+/** The page keeps room for the longer of the two cursors that `withCursor` can put at its end. */
+const longestCursor = (...remote: unknown[]) => {
+  const rc = remote.map((x) => (typeof x === 'string' ? x : '')).reduce((a, b) => (b.length > a.length ? b : a))
+  return (o: number) => ({ o, p: { rc, k: o } })
+}
+
 /** Replace a paged result's cursor (and its footer line) when the cursor is composite. */
 function withCursor(res: ToolResult, cursor: string | null): ToolResult {
-  const old = res.structured.cursor
   let text = res.text.replace(/^Truncated: .*\n/m, '')
   if (cursor) text += `More: call again with cursor "${cursor}" to continue.\n`
-  void old
-  return { ...res, text, structured: { ...res.structured, cursor, truncated: cursor !== null || res.structured.truncated } }
+  return { ...res, text, structured: { ...res.structured, cursor, tokens: tokensOf(text), truncated: cursor !== null || res.structured.truncated } }
 }
 
 // ---- get_dashboard ----
@@ -242,7 +247,7 @@ export const listRevisions: ToolDef = {
     }))
     const skip = wholeOf(c, 'k') ?? 0
     const hash = argsHash(args)
-    const res = pagedResult({ tool: this.name, s, args, maxTokens: budgetOf(args.max_tokens, this.defaultTokens), header: `list_revisions: current revision is #${Number(r.body.current)}.\nColumns: number revision | at | by | kind | message | changes\n`, items, offset: skip, meta: { current: Number(r.body.current) } })
+    const res = pagedResult({ tool: this.name, s, args, maxTokens: budgetOf(args.max_tokens, this.defaultTokens), header: `list_revisions: current revision is #${Number(r.body.current)}.\nColumns: number revision | at | by | kind | message | changes\n`, items, offset: skip, cursorAt: longestCursor(remote, r.body.next), meta: { current: Number(r.body.current) } })
     const shownTo = skip + (res.structured.shown as number)
     let cursor: string | null = null
     if (shownTo < items.length) cursor = encodeCursor({ t: this.name, a: hash, o: shownTo, p: { ...(remote ? { rc: remote } : {}), k: shownTo } })

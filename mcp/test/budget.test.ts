@@ -2,7 +2,7 @@ import fc from 'fast-check'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { type Harness, type Key, NOW_MS, controlCall, createDashboard, example, harness, makeKey, newTenant, reset, rest, telemetry, type TestTenant } from './helpers'
 import type { FakeLine, FakeSpan } from './fake/signals'
-import { type Item, MIN_TOKENS, page } from '../src/page'
+import { type Item, MIN_TOKENS, page, tokensOf } from '../src/page'
 import { dataRegions } from '../src/untrusted'
 
 /**
@@ -178,6 +178,17 @@ describe('the text alone', () => {
 })
 
 describe('every pageable tool, end to end', () => {
+  it('keeps room for the cursor of the list it reads from, at every budget', async () => {
+    for (let max_tokens = 200; max_tokens < 330; max_tokens++) {
+      for (const [tool, args] of [['list_revisions', { id: 'viz_ingest_pipeline', limit: 3 }], ['search_dashboards', { limit: 2 }]] as const) {
+        const r = await rest(h, k.key, tool, { ...args, max_tokens })
+        expect(r.text.length, `${tool} ${max_tokens}`).toBeLessThanOrEqual(max_tokens * 4)
+        expect(r.structured.tokens).toBe(tokensOf(r.text))
+        if (r.structured.cursor) expect(r.text).toContain(`"${r.structured.cursor}" to continue.`)
+      }
+    }
+  })
+
   it('length ≤ budget on every page; following the cursor yields exactly the full result', async () => {
     const full = new Map<string, string[]>()
     for (const [tool, args] of CALLS) full.set(`${tool} ${JSON.stringify(args)}`, (await all(tool, args, [32000])).ids)
