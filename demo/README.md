@@ -255,7 +255,7 @@ All of it on the recording of 31 December 2026, 21:31 UTC (`demo/frozen/recordin
 | The frozen Worker's suite | here | 29 of 29 |
 | The mutants of the frozen Worker and the recorder, `node frozen/scripts/mutants.mjs` | here | 61 of 61 killed, each group after its unmutated tests passed |
 | `frozen.mjs verify` on `wrangler dev` | here | 98 of 98 |
-| `e2e/tour.mjs` on `wrangler dev`: every page at 1440 and 400 px, both themes, with axe | here | 1093 of 1093 |
+| `e2e/tour.mjs` on `wrangler dev`: every page at 1440 and 400 px, both themes, with axe | here | 1113 of 1113 |
 | Upload size, `wrangler deploy --dry-run`, on 24 December | here | 9.0 MiB, 4.4 MiB compressed |
 | `verify` and the tour on `https://demo.viz.bitcru.sh` | @@LIVEWHERE@@ | @@LIVE@@ |
 

@@ -180,6 +180,8 @@ try {
     if (await page.evaluate(() => matchMedia('(pointer: coarse)').matches)) check(`${label}: and each of its links is a finger tall`, links.every((l) => l.height >= 44), links.map((l) => `${l.words} ${l.height}`).join(', '))
     // A second line of an explanation belongs to its first: one line height below it, not a link's.
     const gaps = await page.evaluate(() => [...document.querySelectorAll('[data-panel=about] .vz-links > li > span')].map((e) => { const r = document.createRange(); r.selectNodeContents(e); const tops = [...new Set([...r.getClientRects()].map((x) => Math.round(x.top)))]; return { line: parseFloat(getComputedStyle(e).lineHeight), steps: tops.slice(1).map((t, i) => t - tops[i]) } }))
+    const beside = await page.evaluate(() => [...document.querySelectorAll('[data-panel=about] .vz-links > li')].map((li) => { const words = (e) => { const r = document.createRange(); r.selectNodeContents(e); return r }; const [name, text] = [words(li.querySelector('a')), words(li.querySelector('a + span'))]; return { words: li.querySelector('a').textContent, lines: new Set([...name.getClientRects()].map((x) => Math.round(x.top))).size, gap: Math.round(text.getBoundingClientRect().left - name.getBoundingClientRect().right) } }))
+    check(`${label}: a link's name is on one line, and its explanation directly beside it`, beside.length === 5 && beside.every((b) => b.lines === 1 && Math.abs(b.gap) <= 1), JSON.stringify(beside))
     check(`${label}: the lines of an explanation stand together`, gaps.length === 5 && gaps.every((g) => g.steps.every((x) => Math.abs(x - g.line) <= 1)), JSON.stringify(gaps))
   })
   for (const d of dashboards) {
