@@ -54,7 +54,7 @@ line and does not make it taller; a link inside a sentence is text. The same hol
 | Time range | range control in the row of the thing it changes: the head of a dashboard, Explore's first row, the row of a monitor's graph | the same; its arrows move into its panel where it shares the row (`shares`) or shows two typed times | |
 | Zoom | a drag over a plot; *Back to Last 6 h* in the range's panel undoes it | the same with a mouse; with a finger *Zoom in* and *Zoom out* under a chart that is alone on its view (Explore, a monitor, a panel open alone) | + and − on a plot |
 | A dashboard's variables | beside its name | one button with all their values, opening one form | |
-| Full screen | icon in a dashboard's head | the view's `⋯` | F |
+| Full screen | icon in a dashboard's head | the view's `⋯`; left out on a small screen ([the wall](#11-the-wall)) | F |
 | Show as text, Copy for an agent, Copy link | the view's `⋯` for the whole view, a panel's `⋯` for that panel | the same | |
 | Edit, History, Delete | the view's `⋯`, last group | the same | E |
 | Open in Explore, Open alone, Show as a table | a panel's `⋯` | the same | |
@@ -244,6 +244,7 @@ screen with *Cancel*.
 
 A row: its mark or icon, the name with what matched in strong, at the right the reason to choose it ("912 ms, above 500 ms, nobody has it"). The first row is chosen from the start. Groups whose answer has not come say
 "Still looking in the metrics."; nothing at all: "Nothing is called “chekout”. Looked in 34 monitors, 24 dashboards and 214 metrics.", and the commands that search logs and traces for it.
+A command that the device cannot carry out is not in the list: *Full screen* on a small screen, *Keyboard shortcuts* where the only pointer is a finger.
 
 ## 7. Before sign-in
 
@@ -285,6 +286,7 @@ be cut short. If somebody sent it to you, ask for the whole link."; *Open viz* (
 ## 11. The wall
 
 Screens: `wall`, `wall-quiet`, `wall-old` (viz does not answer), at 1920 by 1080 and 2560 by 1440. A dashboard at `?wall`, opened by *Full screen*: no bar, no controls, no pointer.
+It is for a screen of at least 1200 px, whatever the window: on a smaller one its smallest words would be under 11 px. There *Full screen* is left out, and `?wall` shows the dashboard as usual.
 
 | Row | What | Size at 1920 px |
 |---|---|---|
