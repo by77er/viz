@@ -4,6 +4,7 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { combinedOpenApi } from './openapi.mjs'
 
 export const ROOT = new URL('../../', import.meta.url).pathname.replace(/\/$/, '')
 
@@ -161,7 +162,7 @@ export async function loadFacts() {
   }
   const serverInfo = /export const SERVER_INFO = \{ name: '([^']+)', title: '([^']+)', version: '([^']+)' \}/.exec(mcpSource)
   // The JSON surface's routes, as rest.ts's own header lists them (its dispatch is held to that list by docs/test/drift.test.mjs).
-  const restRoutes = [...restSource.matchAll(/^ \* {2,}(GET|POST) +(\/api\/v1\/agent\S*) +(.*)$/gm)].map((m) => ({ method: m[1], path: m[2], what: m[3].trim() }))
+  const restRoutes = [...restSource.matchAll(/^ \* {2,}(GET|POST) +(\/api\/v1\/agent\S*) +(.*)$/gm)].map((m) => ({ method: m[1], path: m[2].replace(/\?.*$/, ''), what: m[3].trim() }))
   const controlWrangler = jsonc(read('control/wrangler.jsonc'))
   // control/src/ops-settings.ts cannot be imported alone (it and the tenant object import each other), so its tables are read as text.
   const settingsSource = read('control/src/ops-settings.ts')
@@ -192,8 +193,11 @@ export async function loadFacts() {
   const queryIndex = read('query/src/index.ts')
   const queryStatus = /const STATUS: Record<string, number> = \{([\s\S]*?)\n\}/.exec(queryIndex)
   if (!queryStatus) throw new Error('query/src/index.ts: STATUS not found')
+  const controlOpenapi = json('control/openapi.json'), rulerOpenapi = json('ruler/openapi.json')
 
   return {
+    /** /openapi.json, whole. */
+    openapi: combinedOpenApi(controlOpenapi, rulerOpenapi, mcpOauth.DEFAULT_PUBLIC_URL.replace(/\/$/, '')),
     mcp: {
       tools: registry.TOOLS.map((t) => ({ name: t.name, title: t.title, description: t.description, scopes: [...t.scopes], readOnly: t.readOnly, defaultTokens: t.defaultTokens, input: t.input })),
       /** The tools that change something, by the registry's own readOnly flag (the pages name them from here, never by hand). */
@@ -226,11 +230,11 @@ export async function loadFacts() {
       prefix: controlRoutes.PREFIX,
       scopes: [...controlRoutes.SCOPES],
       routes: controlRoutes.ROUTES.map((r) => ({ method: r.method, path: `${controlRoutes.PREFIX}${r.path}`, scopes: [...r.scopes], mutation: r.mutation })),
-      openapi: json('control/openapi.json'),
+      openapi: controlOpenapi,
     },
     ruler: {
       routes: ruler.ROUTES.map((r) => ({ method: r.method, path: r.path, scope: r.scope, dryRun: r.dryRun, prometheus: r.prometheus })),
-      openapi: json('ruler/openapi.json'),
+      openapi: rulerOpenapi,
     },
     gateway: {
       routeOf: gateway.routeOf,

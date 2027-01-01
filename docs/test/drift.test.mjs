@@ -2,7 +2,7 @@
 // code defines (lib/sources.mjs, the MCP server's own tools/list) and what the pages say (their Markdown, as built).
 //   - every route, tool, scope and limit the code has is documented;
 //   - every path, scope, tool, field and error code the pages name exists in the code;
-//   - /openapi.json is the services' own documents plus the gateway's paths, not a copy that can diverge.
+// /openapi.json and the tables made from it: openapi.test.mjs.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
@@ -16,7 +16,6 @@ const live = await liveMcp()
 const md = Object.fromEntries(Object.entries(site.files).filter(([p, x]) => x.kind === 'markdown').map(([p, x]) => [p, x.text]))
 const all = Object.values(md).join('\n')
 const spans = (text) => [...text.matchAll(/`([^`\n]+)`/g)].map((m) => m[1])
-const openapi = JSON.parse(site.files['/openapi.json'].text)
 
 /** A documented path as routeOf would see it: parameters filled, no query, no trailing ellipsis. */
 const concrete = (p) => p.replace(/\{[^}]+\}/g, 'x').replace(/<[^>]+>/g, 'x').replace(/[?#].*$/, '').replace(/…$/, '')
@@ -212,44 +211,6 @@ test('every link of the app into the documentation leads to a page, and to a par
     return html !== undefined && (part === undefined || html.includes(` id="${part}"`))
   }
   assert.deepEqual(links.filter(([, l]) => !leads(l)), [])
-})
-
-test('/openapi.json holds the control plane\'s and the ruler\'s documents unchanged, and an operation for every gateway path', () => {
-  for (const [p, v] of Object.entries(f.control.openapi.paths)) assert.deepEqual(openapi.paths[p], v, p)
-  const rename = (x) => JSON.parse(JSON.stringify(x).split('"#/components/schemas/Problem"').join('"#/components/schemas/RulerProblem"'))
-  for (const [p, v] of Object.entries(f.ruler.openapi.paths)) assert.deepEqual(openapi.paths[p], rename(v), p)
-  assert.deepEqual(openapi.webhooks, rename(f.ruler.openapi.webhooks), 'what viz sends')
-  const templated = Object.keys(openapi.paths).map((p) => new RegExp(`^${p.replace(/\{[^}]+\}/g, '[^/]+')}$`))
-  const gatewayPaths = [...f.gateway.controlOauthPaths, ...f.mcp.prmPaths, ...f.gateway.ingestPaths, ...f.gateway.queryPaths, ...f.gateway.signalQueryPaths, '/api/v1/label/x/values', '/api/v1/status/buildinfo', '/api/traces/x', '/api/v2/traces/x', '/api/search/tag/x/values', '/api/v2/search/tag/x/values', '/loki/api/v1/label/x/values', f.gateway.mcpPath, ...f.mcp.restRoutes.map((r) => concrete(r.path))]
-  for (const p of gatewayPaths) assert.ok(templated.some((re) => re.test(p)), `/openapi.json has no operation for ${p}`)
-  assert.deepEqual(Object.keys(openapi.components.securitySchemes.oauth2.flows.authorizationCode.scopes), f.oauth.scopes)
-  // and nothing the gateway does not route
-  for (const p of Object.keys(openapi.paths)) assert.ok(f.gateway.routeOf(concrete(p)) !== null, `/openapi.json describes ${p}, which is not routed`)
-})
-
-test('/openapi.json gives each ingest path the statuses it has: 200 for OTLP and 204 for the others, 429 where the tenant can have a rate', () => {
-  const statuses = Object.fromEntries(f.gateway.ingestPaths.map((p) => [p, Object.keys(openapi.paths[p].post.responses)]))
-  const rated = f.limits.ingestRateFields.map((k) => k.replace(/_ingest_bytes_per_second$/, ''))
-  assert.deepEqual(rated, ['trace', 'log'], 'a new rate: which paths does it answer 429 on?')
-  for (const [p, got] of Object.entries(statuses)) {
-    assert.deepEqual(got.filter((s) => s < '300'), [p.startsWith('/v1/') ? '200' : '204'], p)
-    assert.equal(got.includes('429'), f.gateway.signalIngestPaths.includes(p), `${p}: only traces and logs have a rate (contracts/BATCH.md)`)
-    assert.ok(got.includes('503'), p)
-  }
-})
-
-test('/openapi.json describes the answer of /healthz as contracts/health.ts does: every field of the deployment and of a backend', () => {
-  const contract = readFileSync(join(HERE, '../contracts/health.ts'), 'utf8')
-  const fields = (name) => [...contract.split(`export interface ${name} {`)[1].split('\n}')[0].replace(/\/\*\*.*?\*\//gs, '').matchAll(/^  (\w+)(\??):/gm)].map(([, k, optional]) => [k, optional === ''])
-  const { responses } = openapi.paths['/healthz'].get
-  for (const status of ['200', '503']) {
-    const whole = responses[status].content['application/json'].schema, backend = whole.properties.backends.additionalProperties
-    for (const [name, schema] of [['DeploymentHealth', whole], ['BackendHealth', backend]]) {
-      assert.ok(fields(name).length > 5, `${name} is read from the contract`)
-      assert.deepEqual(Object.keys(schema.properties).sort(), fields(name).map(([k]) => k).sort(), name)
-      assert.deepEqual([...schema.required].sort(), fields(name).filter(([, always]) => always).map(([k]) => k).sort(), name)
-    }
-  }
 })
 
 test('the server card and the catalog name the endpoints as they are', () => {

@@ -1,0 +1,134 @@
+// /openapi.json (lib/openapi.mjs, D98, D124) and the tables that are made from it: the services' own documents as they are, every other
+// route from lib/routes.mjs, and the two held to what the code routes, in both directions. Whether an answer is as it is described is
+// held where the answers are made: query, edge, mcp and control pass every answer of their tests through test/document.mjs.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { blocks } from '../lib/generate.mjs'
+import { combinedOpenApi, operations } from '../lib/openapi.mjs'
+import { NOT_SERVED, ROUTES } from '../lib/routes.mjs'
+import { loadFacts } from '../lib/sources.mjs'
+
+const HERE = new URL('..', import.meta.url).pathname
+const site = JSON.parse(readFileSync(join(HERE, 'site.json'), 'utf8'))
+const openapi = JSON.parse(site.files['/openapi.json'].text)
+const f = await loadFacts()
+const all = operations(openapi)
+const filled = (p) => p.replace(/\{[^}]+\}/g, 'x')
+/** The ruler's schema `Problem` has another name here: the control plane has one of that name too. */
+const renamed = (x) => JSON.parse(JSON.stringify(x).split('"#/components/schemas/Problem"').join('"#/components/schemas/RulerProblem"'))
+
+test('the control plane\'s and the monitors\' documents are in it unchanged, and describe what those services route', () => {
+  for (const [service, same] of [[f.control, (x) => x], [f.ruler, renamed]]) {
+    for (const [p, v] of Object.entries(service.openapi.paths)) assert.deepEqual(openapi.paths[p], same(v), p)
+    const routed = service.routes.map((r) => `${r.method} ${r.path}`).sort()
+    assert.deepEqual(Object.entries(service.openapi.paths).flatMap(([p, item]) => Object.keys(item).filter((m) => m !== 'parameters').map((m) => `${m.toUpperCase()} ${p}`)).sort(), routed)
+  }
+  assert.deepEqual(openapi.webhooks, renamed(f.ruler.openapi.webhooks), 'what viz sends')
+})
+
+test('it has an operation for every path the gateway routes, and none for a path that is not routed', () => {
+  const g = f.gateway
+  const templated = Object.keys(openapi.paths).map((p) => new RegExp(`^${p.replace(/\{[^}]+\}/g, '[^/]+')}$`))
+  // The paths of the gateway's tables, and one of each kind that it knows by a pattern.
+  const routed = [g.mcpPath, ...f.mcp.prmPaths, ...g.mcpOauthPaths, ...g.controlOauthPaths, ...g.ingestPaths, ...g.queryPaths, ...g.signalQueryPaths, '/api/v1/label/x/values', '/api/v1/status/buildinfo', '/api/v1/status/tsdb', '/api/v1/status/cardinality', '/api/traces/x', '/api/v2/traces/x', '/api/search/tag/x/values', '/api/v2/search/tag/x/values', '/loki/api/v1/label/x/values', '/healthz']
+  const described = (p) => templated.some((re) => re.test(p))
+  assert.deepEqual(routed.filter((p) => !described(p)), Object.keys(NOT_SERVED), 'routed and not described: only what is always answered 404')
+  for (const there of Object.values(NOT_SERVED)) assert.ok(described(there), there)
+  assert.deepEqual(Object.keys(openapi.paths).filter((p) => g.routeOf(filled(p)) === null), [], 'described and not routed')
+  // The agent API's routes and methods, as its own source lists them (mcp/src/rest.ts).
+  assert.deepEqual(all.filter((o) => o.tag === 'agent').map((o) => `${o.method} ${o.path}`).sort(), f.mcp.restRoutes.map((r) => `${r.method} ${r.path}`).sort())
+})
+
+test('a key needs the scope that the service asks for, and a client of the MCP server finds the sign-in and its scopes', () => {
+  const scopes = Object.fromEntries(all.map((o) => [`${o.method} ${o.path}`, o.scopes]))
+  for (const p of f.gateway.ingestPaths) assert.deepEqual(scopes[`POST ${p}`], [f.gateway.ingestScope], p)
+  for (const p of [...f.gateway.queryPaths, ...f.gateway.signalQueryPaths]) assert.deepEqual(scopes[`GET ${p}`], [f.gateway.queryScope], p)
+  for (const r of f.control.routes) assert.deepEqual([...scopes[`${r.method} ${r.path}`]].sort(), [...r.scopes].sort(), `${r.method} ${r.path}`)
+  for (const r of f.ruler.routes) assert.deepEqual(scopes[`${r.method} ${r.path}`], [r.scope], `${r.method} ${r.path}`)
+  assert.deepEqual(all.filter((o) => o.scopes === null).map((o) => o.path), ['/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-authorization-server', '/oauth/register', '/oauth/authorize', '/oauth/token', '/oauth/revoke', '/healthz'], 'no key')
+  assert.deepEqual(openapi.paths[f.gateway.mcpPath].post.security, [{ apiKey: [] }, { oauth2: [] }])
+  assert.deepEqual(Object.keys(openapi.components.securitySchemes.oauth2.flows.authorizationCode.scopes), f.oauth.scopes)
+})
+
+test('each ingest path has the statuses it answers: 200 for OTLP and 204 for the others, 429 where the tenant can have a rate', () => {
+  const statuses = Object.fromEntries(f.gateway.ingestPaths.map((p) => [p, Object.keys(openapi.paths[p].post.responses)]))
+  const rated = f.limits.ingestRateFields.map((k) => k.replace(/_ingest_bytes_per_second$/, ''))
+  assert.deepEqual(rated, ['trace', 'log'], 'a new rate: which paths does it answer 429 on?')
+  for (const [p, got] of Object.entries(statuses)) {
+    assert.deepEqual(got.filter((s) => s < '300'), [p.startsWith('/v1/') ? '200' : '204'], p)
+    for (const s of ['404', '429']) assert.equal(got.includes(s), f.gateway.signalIngestPaths.includes(p), `${p}: ${s} is for traces and logs (contracts/BATCH.md)`)
+    assert.ok(got.includes('503'), p)
+  }
+})
+
+test('/healthz is described as contracts/health.ts has it: every field of the deployment and of a backend', () => {
+  const contract = readFileSync(join(HERE, '../contracts/health.ts'), 'utf8')
+  const fields = (name) => [...contract.split(`export interface ${name} {`)[1].split('\n}')[0].replace(/\/\*\*.*?\*\//gs, '').matchAll(/^  (\w+)(\??):/gm)].map(([, k, optional]) => [k, optional === ''])
+  const { schemas } = openapi.components
+  for (const status of ['200', '503']) assert.deepEqual(openapi.paths['/healthz'].get.responses[status].content['application/json'].schema, { $ref: '#/components/schemas/DeploymentHealth' })
+  assert.deepEqual(schemas.DeploymentHealth.properties.backends, { type: 'object', additionalProperties: { $ref: '#/components/schemas/BackendHealth' } })
+  for (const name of ['DeploymentHealth', 'BackendHealth']) {
+    assert.ok(fields(name).length > 5, `${name} is read from the contract`)
+    assert.deepEqual(Object.keys(schemas[name].properties).sort(), fields(name).map(([k]) => k).sort(), name)
+    assert.deepEqual([...schemas[name].required].sort(), fields(name).filter(([, always]) => always).map(([k]) => k).sort(), name)
+  }
+})
+
+test('the build stops where a generated client or a reader would be lost', () => {
+  const origin = 'https://viz.test'
+  const control = (change) => {
+    const doc = structuredClone(f.control.openapi)
+    change(doc)
+    return () => combinedOpenApi(doc, f.ruler.openapi, origin)
+  }
+  const KEYS = '/api/v1/control/keys'
+  assert.doesNotThrow(control(() => {}))
+  for (const [change, why] of [
+    [(d) => delete d.paths[KEYS].get.operationId, /no name of its own for GET \/api\/v1\/control\/keys/],
+    [(d) => (d.paths[KEYS].get.operationId = 'query'), /no name of its own for GET \/api\/v1\/control\/keys/],
+    [(d) => delete d.paths[KEYS].get.tags, /no group of the document has GET \/api\/v1\/control\/keys/],
+    [(d) => (d.paths[KEYS].get.tags = ['accounts']), /no group of the document has GET/],
+    [(d) => delete d.paths[KEYS].get.summary, /a summary is one short line/],
+    [(d) => (d.paths[KEYS].get.summary = 'List '.repeat(30)), /a summary is one short line/],
+    [(d) => (d.paths[KEYS].get.description = 'See D114.'), /cites viz's own records/],
+    [(d) => (d.components.schemas.Key.description = 'As control/README.md has it.'), /cites viz's own records/],
+    [(d) => (d.paths['/healthz'] = { get: {} }), /\/healthz is described twice/],
+    [(d) => (d.components.schemas.Trace = { type: 'object' }), /components\.schemas\.Trace is defined twice/],
+  ]) assert.throws(control(change), why, String(change))
+})
+
+/** The rows of a page's Markdown that are about a route: `{ methods, path, scope }`, by the section they stand in. */
+const rowsOf = (page) =>
+  site.files[page].text.split(/\n(?=#{2,3} )/).flatMap((part) => {
+    const section = /\{#([\w-]+)\}/.exec(part)?.[1]
+    return [...part.matchAll(/^\| ((?:GET|POST|PUT|PATCH|DELETE)(?:, POST)?) \| `([^`]+)` \| (.+) \|$/gm)].map(([, methods, path, rest]) => ({ section, methods: methods.split(', '), path, cells: rest.split(' | ') }))
+  })
+
+test('the Reference has every operation of the document once, with the scope it needs, and nothing else', () => {
+  const rows = rowsOf('/docs/reference.md')
+  const listed = rows.flatMap((r) => r.methods.map((m) => `${m} ${r.path}`))
+  assert.deepEqual([...listed, 'GET /healthz'].sort(), all.map((o) => `${o.method} ${o.path}`).sort())
+  assert.ok(site.files['/docs/reference.md'].text.includes('| `/healthz` |'), 'with the site\'s own addresses')
+  for (const r of rows) {
+    const { scopes, summary } = all.find((o) => o.path === r.path && o.method === r.methods[0])
+    const want = scopes === null ? 'no key' : !scopes.length || scopes.length === f.control.scopes.length ? 'any' : scopes.map((s) => `\`${s}\``).join(', ')
+    assert.deepEqual([r.path, ...r.cells.map((c, i) => (i ? c : c.replaceAll('`', '')))], [r.path, summary, want])
+  }
+  assert.throws(() => blocks({ ...f, openapi: { ...openapi, tags: [] } }, { tools: [] }, {})['routes-ingest'](), /nothing in the groups ingest/)
+})
+
+test('the Query page has each query route with what it needs and what it may also have, as the document has them', () => {
+  const rows = rowsOf('/docs/query.md')
+  assert.deepEqual(rows.map((r) => r.path).sort(), ROUTES.filter((r) => ['metrics', 'logs', 'traces'].includes(r.tag)).map((r) => r.path).sort())
+  const names = (cell) => [...cell.replace(/\([^)]*\)/g, '').matchAll(/`([^`]+)`/g)].map((m) => m[1]).sort()
+  for (const r of rows) {
+    const { parameters = [] } = openapi.paths[r.path].get
+    const inQuery = parameters.filter((x) => x.in === 'query' && x.name !== 'timeout')
+    const [, needs, may] = r.cells
+    assert.deepEqual([r.path, names(needs), names(may)], [r.path, inQuery.filter((x) => x.required).map((x) => x.name).sort(), inQuery.filter((x) => !x.required).map((x) => x.name).sort()])
+    assert.equal(r.methods.includes('POST'), 'post' in openapi.paths[r.path])
+  }
+  assert.match(site.files['/docs/query.md'].text, /Every query path takes .* and a `timeout`/, 'which the tables leave out')
+})

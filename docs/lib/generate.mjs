@@ -3,7 +3,10 @@
 // with thousands separators, or the value as it is; {{codes:<path>}} for a list of names, each as code), where <path> is a
 // dotted path into lib/sources.mjs's facts. A name or a path that does not exist fails the build, and so does a field of a limit
 // table that has no description here, or a description here for a field the code does not have: the words below are the only
-// hand-written part, and they are held to the code.
+// hand-written part, and they are held to the code. The tables of routes come from /openapi.json (lib/openapi.mjs), whose own part is
+// lib/routes.mjs.
+import { operations } from './openapi.mjs'
+import { ROUTES } from './routes.mjs'
 
 /** A number as the pages print it: thousands separated by commas. */
 export const fmt = (n) => (typeof n === 'number' ? n.toLocaleString('en-US') : String(n))
@@ -220,10 +223,6 @@ function scopeTable(f, live) {
   return table(['Scope', 'Asked for by default', 'Tools that need it'], rows)
 }
 
-function routeTable(routes, scopeOf) {
-  return table(['Method', 'Path', 'Scope (any one is enough)'], routes.map((r) => [r.method, code(r.path), scopeOf(r)]))
-}
-
 /**
  * What to do about each code of the control plane and of the agents' tools, in a line: the address that an error gives as its
  * `type` leads to the code's row (contracts/site.json `problems`). The error's own `fix` says it for the case at hand. `{message}` is
@@ -371,37 +370,29 @@ export function passedOn(control, own) {
   return met.filter((e) => PASSED_ON.includes(e.code))
 }
 
-/** What each ingest path takes, and which signal. A path the gateway routes without words here fails the build, and so do words for a path it does not have. */
-const INGEST_PATHS = {
-  '/api/v1/write': ['Prometheus Remote Write 1.0', 'metrics'],
-  '/api/v1/push': ['The same, at the path that senders to Mimir and Cortex use', 'metrics'],
-  '/v1/metrics': ['OTLP/HTTP', 'metrics'],
-  '/v1/traces': ['OTLP/HTTP', 'traces'],
-  '/v1/logs': ['OTLP/HTTP', 'logs'],
-  '/loki/api/v1/push': ['Loki push', 'logs'],
-}
-/** The ingest paths in the order of the words above. `routes`: with each one's scope and condition, as the Reference lists every route; Send data says both in its text. */
-function ingestPaths(f, routes) {
-  described('ingest paths', Object.fromEntries(f.gateway.ingestPaths.map((p) => [p, true])), INGEST_PATHS)
-  const optional = (p) => (routes && f.gateway.signalIngestPaths.includes(p) ? ' (when the deployment enables them)' : '')
-  return table(['Path', 'What it takes', 'Signal', ...(routes ? ['Scope'] : [])], Object.entries(INGEST_PATHS).map(([p, [what, signal]]) => [code(p), what, signal + optional(p), ...(routes ? [code(f.gateway.ingestScope)] : [])]))
+/** What each path that takes data is for, on Send data. The Reference has them with every other route. */
+const ingestPaths = () => table(['Path', 'What it takes', 'Signal'], ROUTES.filter((r) => r.tag === 'ingest').map((r) => [code(r.path), r.format, r.signal]))
+
+/**
+ * A section of the Reference: the operations of these groups of /openapi.json, read back from the document itself, so that a route is
+ * on the page and in the document or in neither. The POST form of a route that has GET too is one row with it.
+ */
+function routeTable(f, ...tags) {
+  const rows = new Map()
+  for (const o of tags.flatMap((t) => operations(f.openapi).filter((x) => x.tag === t))) {
+    const key = `${o.path} ${o.summary}`
+    if (rows.has(key)) rows.get(key).methods.push(o.method)
+    else rows.set(key, { ...o, methods: [o.method], what: ROUTES.find((r) => r.id === o.id)?.what ?? o.summary })
+  }
+  if (!rows.size) throw new Error(`docs/lib/generate.mjs routeTable: /openapi.json has nothing in the groups ${tags.join(', ')}`)
+  const scope = ({ scopes }) => (scopes === null ? 'no key' : !scopes.length || scopes.length === f.control.scopes.length ? 'any' : scopes.map(code).join(', '))
+  return table(['Method', 'Path', 'What it does', 'Scope'], [...rows.values()].map((r) => [r.methods.join(', '), code(r.path), r.what, scope(r)]))
 }
 
-/** What each path of MCP's sign-in is. A path the code routes without words here fails the build; words for a path it no longer has are left out. */
-const AUTH_PATHS = {
-  '/.well-known/oauth-protected-resource/mcp': ['GET', 'RFC 9728 metadata of the MCP endpoint'],
-  '/.well-known/oauth-protected-resource': ['GET', 'Answers 404 naming the path form (ending /mcp), the only place the metadata is served (D103)'],
-  '/.well-known/oauth-authorization-server': ['GET', 'RFC 8414 metadata of the authorization server'],
-  '/oauth/register': ['POST', 'Dynamic client registration (RFC 7591), for a client that does not publish a metadata document'],
-  '/oauth/authorize': ['GET', 'The authorization request: a page to approve it on in a browser, plain text for any other client. The client id may be the https URL of a client ID metadata document'],
-  '/oauth/token': ['POST', 'Codes and refresh tokens for tokens'],
-  '/oauth/revoke': ['POST', 'Token revocation (RFC 7009)'],
-}
-function authRoutes(f) {
-  const paths = [...f.gateway.mcpOauthPaths, ...f.gateway.controlOauthPaths]
-  const missing = paths.filter((p) => !(p in AUTH_PATHS))
-  if (missing.length) throw new Error(`docs/lib/generate.mjs AUTH_PATHS: no words for ${missing.join(', ')}`)
-  return table(['Method', 'Path', 'What it is'], [['POST', code(f.gateway.mcpPath), 'The MCP endpoint ([MCP](/docs/mcp))'], ...paths.map((p) => [AUTH_PATHS[p][0], code(p), AUTH_PATHS[p][1]])])
+/** One query API on the Query page: what each path answers, what it needs, and what it may also have, in brackets what stands for it when it is left out. */
+function queryTable(tag) {
+  const names = (r, needed) => r.params.filter((x) => x.in === 'query' && !x.everywhere && (x.needs === true) === needed).map((x) => code(x.name) + (x.gives ? ` (${x.gives})` : '')).join(', ')
+  return table(['Method', 'Path', 'What it answers', 'Needs', 'May also have'], ROUTES.filter((r) => r.tag === tag).map((r) => [r.methods.join(', '), code(r.path), r.not ? `${r.what}. Not supported: ${r.not}` : r.what, names(r, true), names(r, false)]))
 }
 
 /** Every block a page may name, built on demand. */
@@ -413,9 +404,19 @@ export function blocks(f, live, examples) {
     'oauth-scopes': () => scopeTable(f, live),
     'resources': () => table(['URI', 'What it is'], [...live.resources.map((r) => [code(r.uri), r.description ?? r.title ?? r.name]), ...live.templates.map((r) => [code(r.uriTemplate), r.description ?? r.title])]),
     'prompts': () => table(['Prompt', 'Arguments', 'What it does'], live.prompts.map((p) => [code(p.name), (p.arguments ?? []).map((a) => code(a.name) + (a.required ? '' : ' (optional)')).join(', '), p.description ?? ''])),
-    'agent-routes': () => table(['Method', 'Path', 'What it does'], f.mcp.restRoutes.map((r) => [r.method, code(r.path), r.what])),
-    'control-routes': () => routeTable(f.control.routes, (r) => r.scopes.length === f.control.scopes.length ? 'any' : r.scopes.map(code).join(', ')),
-    'ruler-routes': () => routeTable(f.ruler.routes, (r) => code(r.scope)),
+    'ingest-paths': () => ingestPaths(),
+    'routes-ingest': () => routeTable(f, 'ingest'),
+    'routes-metrics': () => routeTable(f, 'metrics'),
+    'routes-logs': () => routeTable(f, 'logs'),
+    'routes-traces': () => routeTable(f, 'traces'),
+    'routes-dashboards': () => routeTable(f, 'dashboards', 'proposals'),
+    'routes-control': () => routeTable(f, ...f.control.openapi.tags.map((t) => t.name)),
+    'routes-monitors': () => routeTable(f, ...f.ruler.openapi.tags.map((t) => t.name)),
+    'routes-agent': () => routeTable(f, 'agent'),
+    'routes-mcp': () => routeTable(f, 'mcp', 'sign-in'),
+    'query-metrics': () => queryTable('metrics'),
+    'query-logs': () => queryTable('logs'),
+    'query-traces': () => queryTable('traces'),
     'request-limits': () => limitPart('ingest', f.limits.ingest, INGEST_LIMITS, 'request'),
     'series-limits': () => limitPart('ingest', f.limits.ingest, INGEST_LIMITS, 'series'),
     'age-limits': () => limitPart('ingest', f.limits.ingest, INGEST_LIMITS, 'age'),
@@ -454,13 +455,6 @@ export function blocks(f, live, examples) {
       const cursor = `cursor://anysphere.cursor-deeplink/mcp/install?name=viz&config=${Buffer.from(JSON.stringify({ url })).toString('base64')}`
       return [`[Install in VS Code](https://vscode.dev/redirect?url=${encodeURIComponent(vscode)}) opens VS Code on a review screen; nothing is installed until you confirm.`, `The Cursor install link (paste it in the browser's address bar):`, '```text title=Cursor_install_link\n' + cursor + '\n```'].join('\n\n')
     },
-    'ingest-paths': () => ingestPaths(f, false),
-    'ingest-routes': () => ingestPaths(f, true),
-    'query-paths': () => table(['Path', 'Signal', 'Scope'], [
-      ...f.gateway.queryPaths.map((p) => [code(p), 'metrics (PromQL)', code(f.gateway.queryScope)]),
-      ...f.gateway.signalQueryPaths.map((p) => [code(p), p.startsWith('/loki/') ? 'logs (when the deployment enables them)' : 'traces (when the deployment enables them)', code(f.gateway.queryScope)]),
-    ]),
-    'auth-routes': () => authRoutes(f),
   }
 }
 
