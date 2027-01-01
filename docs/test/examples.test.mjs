@@ -77,7 +77,10 @@ function scopesOf({ method, path }) {
   const monitors = facts.ruler.routes.find((r) => r.method === method && like(r.path))
   if (monitors) return [monitors.scope]
   if (path.startsWith(`${facts.gateway.agentRoot}/tools/`)) return facts.mcp.tools.find((t) => path.endsWith(`/${t.name}`)).scopes
-  return [facts.gateway.ingestPaths.includes(path) ? facts.gateway.ingestScope : facts.gateway.queryScope]
+  const backend = facts.gateway.routeOf(path)
+  const scope = { ingest: facts.gateway.ingestScope, query: facts.gateway.queryScope }[backend]
+  if (!scope) throw new Error(`no scope is known for ${method} ${path} (${backend})`)
+  return [scope]
 }
 
 test('a command that the key of Getting started may not run says above it which scope it needs', () => {
