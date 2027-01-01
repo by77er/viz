@@ -7,7 +7,7 @@ import vm from 'node:vm'
 import { render, inline, parse, frontMatter } from '../lib/markdown.mjs'
 import { blocks, expand } from '../lib/generate.mjs'
 import { loadFacts, liveMcp } from '../lib/sources.mjs'
-import { build } from '../build.mjs'
+import { build, checkLinks } from '../build.mjs'
 
 const HERE = new URL('..', import.meta.url).pathname
 
@@ -61,6 +61,8 @@ test('a substitution that names nothing, and a generated block that is not descr
   assert.throws(() => expand('{{n:mcp.limits.noSuchLimit}}', f, all), /no fact at mcp\.limits\.noSuchLimit/)
   assert.throws(() => expand('{{block:no-such-block}}', f, all), /no generated block/)
   assert.throws(() => expand('{{x:mcp}}', f, all), /unknown substitution/)
+  assert.throws(() => expand('{{ n:mcp.limits }}', f, all), /unknown substitution/)
+  assert.equal(expand('It is {{ $value }} degrees at {{ $labels.job }}.', f, all), 'It is {{ $value }} degrees at {{ $labels.job }}.', "a template of Prometheus' is shown as it is")
   // a list of names comes from the code: the tools that write are the registry's, so a tool added, renamed or split needs no edit here
   const writes = f.mcp.tools.filter((t) => !t.readOnly).map((t) => '`' + t.name + '`')
   assert.ok(writes.length >= 2)
@@ -100,6 +102,33 @@ test('a row that explains a code can be led to: it has an id of its own, the fir
   assert.deepEqual([...html.matchAll(/<tr id="([^"]+)"><td data-key><code>([^<]+)<\/code>/g)].map((m) => [m[1], m[2]]), [['code-not-found', 'not-found'], ['code-bad_data', 'bad_data'], ['code-internal', 'internal']])
   assert.equal(html.match(/<tr id=/g).length, 3, 'a row of two codes, and a table of something else, have none')
   for (const id of ['code-not-found', 'code-bad_data', 'code-internal']) assert.ok(ids.has(id), `a link to #${id} is held to it`)
+})
+
+test('a link leads to a page, a heading there, a file of the site or a page of the app, and never to a page that has moved', () => {
+  const page = (path, markdown, more) => ({ file: `${path.slice(6)}.md`, path, markdown, ids: new Set(['here']), moved: false, ...more })
+  const check = (href, from = '/docs/a') =>
+    checkLinks([page('/docs/a', from === '/docs/a' ? `[x](${href})` : ''), page('/docs/old', from === '/docs/old' ? `[x](${href})` : '', { moved: true })], new Map(['/docs/a', '/docs/a.md', '/docs/old', '/docs/old.md', '/openapi.json'].map((p) => [p, {}])), ['/', '/dashboards'])
+  for (const href of ['/docs/a', '#here', '/docs/a#here', '/docs/a.md', '/openapi.json', '/', '/dashboards', '/dashboards?id=demo_room', 'https://example.com/x']) check(href)
+  check('#here', '/docs/old')
+  const refused = { '/docs/b': /does not have/, '/dashboard': /does not have/, '/dashboards/x': /does not have/, '#there': /no heading #there/, '/docs/a#there': /no heading #there/, '/docs/old': /has moved/, '/docs/old#here': /has moved/, '/docs/old.md': /has moved/ }
+  for (const [href, why] of Object.entries(refused)) assert.throws(() => check(href), why, href)
+})
+
+test('a page that moved answers at its old address, leads on from each of its headings, and is in no list', () => {
+  const site = JSON.parse(readFileSync(join(HERE, 'site.json'), 'utf8'))
+  const path = '/docs/dashboards-and-monitors'
+  // The headings that the page had while it was one, until January 2027: others link to them.
+  const was = ['dashboards', 'change', 'proposals', 'dashboard-routes', 'monitors', 'backtest', 'on-call', 'monitor-routes', 'notifications', 'receivers', 'dead-mans-switch', 'delivery', 'receive']
+  const { text } = site.files[path]
+  for (const id of was) {
+    assert.ok(text.includes(` id="${id}"`), `no heading #${id}`)
+    assert.match(text.split(` id="${id}"`)[1].split(/<h[23] /)[0], /<a class="vz-link" href="\/docs\/(dashboards|monitors|notifications|reference)["#]/, `#${id} leads nowhere`)
+  }
+  assert.ok(text.includes('<meta name="robots" content="noindex">') && !text.includes('rel="canonical"'), 'a search engine is to forget it')
+  assert.ok(site.files[`${path}.md`].text.includes('](/docs/notifications#receive)'), 'an agent that kept its address finds the way too')
+  assert.ok(!site.pages.includes(path) && !(path in site.notFound.titles))
+  for (const [file, { text: t = '' }] of Object.entries(site.files)) if (!file.startsWith(path)) assert.ok(!t.includes(path), `${file} names it`)
+  for (const p of site.pages) assert.ok(!site.files[p].text.includes('name="robots"'), `${p} is for a search engine to keep`)
 })
 
 test('docs/site.json is what docs/build.mjs builds from the sources now (run npm run build in docs/ when this fails)', async () => {

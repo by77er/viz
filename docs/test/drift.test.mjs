@@ -81,6 +81,8 @@ test('every tool is documented, and every tool a page names exists', () => {
     ...f.errors.query.map((e) => e.errorType),
     ...f.errors.monitors.map((e) => e.code),
     'remote_write', // Prometheus's name for it
+    ...['shop_orders_total', 'shop_cart_size_bytes', 'shop_queue_length_ratio', 'http_server_request_duration_seconds_bucket', 'payment_kind'], // what an application's metrics and attributes are called in viz
+    'send_resolved', // Alertmanager's name for it
     ...['max_series', 'max_step_points', 'max_samples', 'max_label_bytes', 'max_tail_read_parts', 'max_query_bytes'], // the engine's limits, as a refusal names them (engine/query/src/error.rs)
     'no_data', // the state of a monitor (contracts/rules.ts)
     ...['service_name', 'service_red', 'http_server_requests_total', 'demo_temperature_celsius', 'demo_temperature', 'p_latency', 'bearer_token_env_var', 'mcp_servers', 'partial_success', 'token_endpoint_auth_method', 'insufficient_scope', 'rename_latency_panel', 'dry_run', 'max_tokens', 'resource_metadata', 'has_secret', 'viz_truncated', 'repeat_interval', 'group_by', 'https_required', 'group_interval', 'group_wait'],

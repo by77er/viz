@@ -335,7 +335,7 @@ const MONITOR_CODES = {
   forbidden: 'Use a key with the scope that the message names',
   internal: 'Send it once more. If it fails again, report the time of the call',
   invalid: 'Nothing was saved. Change what `problems` names: each says how',
-  method_not_allowed: 'The path has other methods: see [its routes](/docs/dashboards-and-monitors#monitor-routes)',
+  method_not_allowed: 'The path has other methods: see [its routes](/docs/reference#monitors)',
   not_a_monitor: 'The rule was saved as part of a group. Change the group, at `/api/v1/monitors/groups/{name}`',
   not_found: 'Check the id, the name or the path',
   over_budget: 'Shorten the range of the backtest, lengthen its step, or narrow the expression',
@@ -500,7 +500,7 @@ function codes(path, v) {
   return c.length === 1 ? c[0] : `${c.slice(0, -1).join(', ')} and ${c.at(-1)}`
 }
 
-/** A page's Markdown with every {{…}} filled in. */
+/** A page's Markdown with every {{…}} filled in, but for a template of Prometheus, such as `{{ $value }}`, which a page shows as it is. */
 export function expand(md, f, all) {
   return md
     .replace(/^\{\{block:([a-z-]+)\}\}$/gm, (_, name) => {
@@ -511,7 +511,7 @@ export function expand(md, f, all) {
       const v = factAt(f, path)
       return kind === 'n' ? fmt(v) : kind === 'bytes' ? bytes(v) : kind === 'duration' ? duration(v) : kind === 'seconds' ? seconds(v) : kind === 'codes' ? codes(path, v) : String(v)
     })
-    .replace(/\{\{[^}]*\}\}/g, (m) => {
+    .replace(/\{\{(?! \$)[^}]*\}\}/g, (m) => {
       throw new Error(`unknown substitution ${m}`)
     })
 }

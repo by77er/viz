@@ -19,7 +19,11 @@ const etag = (b) => `"${sha(b).slice(0, 32)}"`
 export const SUMMARY = (origin, mcp) =>
   `viz is an observability service on Cloudflare: Prometheus-compatible metrics, OpenTelemetry traces and logs, dashboards and monitors, for one tenant per credential. MCP server: ${origin}${mcp} (Streamable HTTP, stateless; OAuth 2.1, or Authorization: Bearer with an API key). The same tools are plain JSON at ${origin}/api/v1/agent. Data goes in with Prometheus Remote Write, OTLP/HTTP and Loki push, and comes out through Prometheus-, Tempo- and Loki-compatible query APIs; the control plane and the monitors have OpenAPI at ${origin}/openapi.json.`
 
-/** Pages: docs/pages/*.md, each with front matter path, title, description, order and group (its llms.txt section). */
+/**
+ * Pages: docs/pages/*.md, each with front matter path, title, description, order and group (its part of the contents and of llms.txt).
+ * `moved: yes` is a page whose text went elsewhere: it is served at its old address, so that a link to one of its headings still leads
+ * on, and is in no list, and no other page may link to it.
+ */
 function readPages() {
   return readdirSync(join(HERE, 'pages'))
     .filter((f) => f.endsWith('.md'))
@@ -27,21 +31,28 @@ function readPages() {
     .map((f) => {
       const { meta, body } = frontMatter(readFileSync(join(HERE, 'pages', f), 'utf8'))
       for (const k of ['path', 'title', 'description', 'order', 'group']) if (!meta[k]) throw new Error(`docs/pages/${f}: front matter has no ${k}`)
-      return { file: f, ...meta, order: Number(meta.order), body }
+      if (meta.moved !== undefined && meta.moved !== 'yes') throw new Error(`docs/pages/${f}: moved is yes or absent, not ${meta.moved}`)
+      return { file: f, ...meta, moved: meta.moved === 'yes', order: Number(meta.order), body }
     })
     .sort((a, b) => a.order - b.order)
 }
 
-/** Every path a page links to on this origin must be a page, a page's twin or a site file; every fragment, a heading there. */
-function checkLinks(pages, files) {
+/**
+ * Every path a page links to on this origin must be a page that has not moved, a page's twin, a site file or a page of the app (whose
+ * query is the app's); every fragment, a heading there.
+ */
+export function checkLinks(pages, files, documents) {
   const ids = new Map(pages.map((p) => [p.path, p.ids]))
+  const moved = new Set(pages.filter((p) => p.moved).map((p) => p.path))
   for (const p of pages) {
     for (const m of p.markdown.matchAll(/\]\(([^)\s]+)\)/g)) {
       const href = m[1]
       if (/^(https?:|mailto:)/.test(href)) continue
       const [path, frag] = href.split('#')
       const target = path === '' ? p.path : path
-      if (!files.has(target) && !ids.has(target) && !['/', '/mcp', '/api/v1/agent'].includes(target)) throw new Error(`${p.file}: a link to ${href}, which the site does not have`)
+      if (documents.includes(target.split('?')[0])) continue
+      if (!files.has(target) && !ids.has(target) && !['/mcp', '/api/v1/agent'].includes(target)) throw new Error(`${p.file}: a link to ${href}, which the site does not have`)
+      if (!p.moved && moved.has(target.replace(/\.md$/, ''))) throw new Error(`${p.file}: a link to ${href}, whose text has moved: link to where it is now`)
       if (frag !== undefined && ids.has(target) && !ids.get(target).has(frag)) throw new Error(`${p.file}: a link to ${href}, and ${target} has no heading #${frag}`)
     }
   }
@@ -81,16 +92,18 @@ export async function build() {
   const jsPath = `/docs/assets/docs.${sha(js).slice(0, 12)}.js`
   add(jsPath, 'asset', 'text/javascript; charset=utf-8', js)
 
-  // The pages, each as HTML and as its Markdown twin (the same expanded Markdown the HTML is rendered from).
-  const pages = readPages().map((p) => {
+  // The pages, each as HTML and as its Markdown twin (the same expanded Markdown the HTML is rendered from). `pages` are those in the
+  // contents and every other list; `served` has the ones that moved as well.
+  const served = readPages().map((p) => {
     const markdown = expand(p.body, f, all)
     if (p.toc !== undefined && p.toc !== '3') throw new Error(`${p.file}: toc is 3 or absent, not ${p.toc}`)
     const r = render(markdown, { tocDepth: p.toc === '3' ? 3 : 2 })
     return { ...p, markdown, html: r.html, toc: r.toc, ids: r.ids }
   })
-  for (const p of pages) {
+  const pages = served.filter((p) => !p.moved)
+  for (const p of served) {
     if (!(p.path === '/docs' || p.path.startsWith('/docs/'))) throw new Error(`${p.file}: ${p.path} is outside /docs`)
-    add(p.path, 'page', 'text/html; charset=utf-8', pageHtml(p, pages, { css: cssPath, js: jsPath, font: bodyFont, origin }))
+    add(p.path, 'page', 'text/html; charset=utf-8', pageHtml(p, pages, { css: cssPath, js: jsPath, font: bodyFont, origin }, { moved: p.moved }))
     add(`${p.path}.md`, 'markdown', 'text/markdown; charset=utf-8', `# ${p.title}\n\n> ${p.description}\n\n${p.markdown.trim()}\n`)
   }
 
@@ -169,7 +182,7 @@ export async function build() {
   const catalog = {
     linkset: [
       { anchor: `${origin}/api/v1/control`, 'service-desc': [{ href: `${origin}/api/v1/control/openapi.json`, type: 'application/json' }], 'service-doc': [{ href: `${origin}/docs/control`, type: 'text/html' }] },
-      { anchor: `${origin}/api/v1/monitors`, 'service-desc': [{ href: `${origin}/openapi.json`, type: 'application/json' }], 'service-doc': [{ href: `${origin}/docs/dashboards-and-monitors`, type: 'text/html' }] },
+      { anchor: `${origin}/api/v1/monitors`, 'service-desc': [{ href: `${origin}/openapi.json`, type: 'application/json' }], 'service-doc': [{ href: `${origin}/docs/monitors`, type: 'text/html' }] },
       { anchor: `${origin}/api/v1/query`, 'service-desc': [{ href: `${origin}/openapi.json`, type: 'application/json' }], 'service-doc': [{ href: `${origin}/docs/query`, type: 'text/html' }] },
       { anchor: `${origin}/api/v1/write`, 'service-desc': [{ href: `${origin}/openapi.json`, type: 'application/json' }], 'service-doc': [{ href: `${origin}/docs/ingest`, type: 'text/html' }] },
       { anchor: `${origin}/api/v1/agent`, 'service-desc': [{ href: `${origin}/openapi.json`, type: 'application/json' }], 'service-doc': [{ href: `${origin}/docs/mcp#rest-mirror`, type: 'text/html' }] },
@@ -186,7 +199,7 @@ export async function build() {
     return [code, `${page}#${codeId(code)}`]
   }))
 
-  checkLinks(pages, files)
+  checkLinks(served, files, serve.documents)
   const site = f.site
   const inside = (p) => site.prefixes.some((x) => p.startsWith(x) || `${p}/` === x) || site.exact.includes(p)
   for (const p of files.keys()) if (!inside(p)) throw new Error(`${p} is outside the public site's paths (contracts/site.json)`)

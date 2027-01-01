@@ -44,7 +44,7 @@ The answer is 204 with `X-Prometheus-Remote-Write-Samples-Written`. If some samp
 
 `/v1/metrics`, `/v1/traces` and `/v1/logs` take OTLP/HTTP as protobuf (`application/x-protobuf`) or JSON (`application/json`), optionally with `Content-Encoding: gzip`. OTLP over gRPC is not served.
 
-With a Collector or Alloy, take the files below. Without one, send [straight from a program](#otlp-sdk). If you sent something and do not see it, go to [If a metric does not appear](#otlp-missing).
+With a Collector or Alloy, take the files below. An application with an OpenTelemetry SDK needs neither: [From an application](/docs/from-an-application). If you sent something and do not see it, go to [If a metric does not appear](#otlp-missing).
 
 ```yaml title=OpenTelemetry_Collector
 receivers:
@@ -87,16 +87,7 @@ Point a receiver or a processor at it: `otelcol.exporter.otlphttp.viz.input` in 
 
 ### Straight from a program {#otlp-sdk}
 
-A program with an OpenTelemetry SDK needs no Collector. It reads where to send from its environment:
-
-```sh title=Environment_of_a_program_with_an_OpenTelemetry_SDK
-export OTEL_SERVICE_NAME=checkout
-export OTEL_EXPORTER_OTLP_ENDPOINT=https://viz.bitcru.sh
-export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20$VIZ_KEY"
-```
-
-Some SDKs, Python's among them, send gRPC unless the third line is there. viz does not take it, and the error looks like that of a wrong key. In the last line a space is written `%20`.
+A program with an OpenTelemetry SDK needs no Collector, only four environment variables: [From an application](/docs/from-an-application).
 
 ### What metrics become {#otlp-metrics}
 
@@ -115,17 +106,7 @@ The resource's `service.name` becomes the label `job`, with `service.namespace` 
 
 `<name>` has the unit's suffix in it. Exemplars, a histogram's minimum and maximum, and start times are not stored.
 
-The metrics an SDK sends by default already show request latency and errors:
-
-```promql title=95th_percentile_by_route
-histogram_quantile(0.95, sum by (le, http_route) (rate(http_server_request_duration_seconds_bucket{job="checkout"}[5m])))
-```
-
-```promql title=Errors_a_second_by_route
-sum by (http_route) (rate(http_server_request_duration_seconds_count{job="checkout", http_response_status_code=~"5.."}[5m]))
-```
-
-**Python** still sends the older metric, `http_server_duration_milliseconds`, in milliseconds and with the route in `http_target`. Set `OTEL_SEMCONV_STABILITY_OPT_IN=http` to get the one above, or put `http_server_duration_milliseconds_bucket` and `http_target` in the query.
+The metrics an SDK sends by default already show request latency and errors: [What to ask first](/docs/from-an-application#ask) has the queries.
 
 ### If a metric does not appear {#otlp-missing}
 
