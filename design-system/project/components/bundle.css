@@ -435,7 +435,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-chart-foot { display: flex; align-items: center; gap: var(--space-3); height: var(--chart-foot); min-width: 0; font: var(--text-small); color: var(--ink-secondary); }
 .vz-readout { display: flex; align-items: baseline; gap: var(--space-3); flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; } /* one line, always: reading a value never moves the page */
 .vz-chart-foot > .vz-controls { flex: none; flex-wrap: nowrap; margin-left: auto; }
-.vz-readout b { font-weight: var(--text-ui-strong-weight); color: var(--ink); }
+.vz-readout b, .vz-probe > b { font-weight: var(--text-ui-strong-weight); color: var(--ink); }
 /* Legend: a table of series. Each row is a toggle. */
 .vz-swatch { display: inline-block; flex: none; width: var(--space-3); height: var(--space-1); background: var(--series); box-shadow: 0 0 0 var(--stroke) var(--ground); } /* its own ground ring: on a pressed row (2.7:1) the ring carries it */
 .vz-swatch[data-series="5"], .vz-swatch[data-series="6"], .vz-swatch[data-series="7"], .vz-swatch[data-series="8"], .vz-swatch[data-pattern="dash"] { background: transparent; border-inline: var(--space-1) solid var(--series); } /* dashed: two dashes and a gap */
@@ -458,6 +458,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-table.vz-legend-table tr:has(.vz-series:focus-visible) td { box-shadow: inset 0 var(--stroke) 0 var(--focus), inset 0 calc(-1 * var(--stroke)) 0 var(--focus); }
 .vz-table.vz-legend-table tr:has(.vz-series:focus-visible) td:first-child { box-shadow: inset var(--stroke) 0 0 var(--focus), inset 0 var(--stroke) 0 var(--focus), inset 0 calc(-1 * var(--stroke)) 0 var(--focus); }
 .vz-table.vz-legend-table tr:has(.vz-series:focus-visible) td:last-child { box-shadow: inset calc(-1 * var(--stroke)) 0 0 var(--focus), inset 0 var(--stroke) 0 var(--focus), inset 0 calc(-1 * var(--stroke)) 0 var(--focus); }
+.vz-chart > .vz-table-wrap { border-right: 0; animation: none; } /* a legend is never wider than its chart, so it has no edge that says there is more to see; in forced colours that edge was a bar alone at the far side of the panel */
 .vz-table.vz-legend-table { table-layout: fixed; } /* the script sets the table's width and each figure column's once per draw: as wide as its names and figures, so a value stands beside its name; the name takes the rest */
 .vz-table td[data-pad]::after { content: attr(data-pad); visibility: hidden; } /* what a figure lacks after its point: its place is held free, so the points of a column stand under each other. Not shown, not read out, not copied */
 .vz-table.vz-legend-table th, .vz-table.vz-legend-table td { overflow: hidden; }
@@ -474,7 +475,7 @@ th[aria-sort="descending"] .vz-sort::after { visibility: visible; border-width: 
 .vz-legend-note[hidden] { display: none; }
 .vz-legend-note > p { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } /* one line per fact, so the reserved height holds; the script cuts long label sets in the middle */
 @container (max-width: 639px) { .vz-table.vz-legend-table [data-priority="2"] { display: none; } }
-.vz-probe { position: absolute; inset: 0 auto auto 0; visibility: hidden; pointer-events: none; white-space: nowrap; } /* one character of each kind of text the script measures: it reads their real size and spacing here */
+.vz-probe { position: absolute; inset: 0 auto auto 0; visibility: hidden; pointer-events: none; white-space: nowrap; font: var(--text-small); } /* one character of each kind of text the script measures: it reads their real size and spacing here */
 .vz-probe > [data-text="micro"] { font: var(--text-micro); } .vz-probe > [data-text="small"] { font: var(--text-small); } .vz-probe > [data-text="label"] { font: var(--text-label); }
 .vz-probe > [data-text="strong"] { font: var(--text-small); font-weight: var(--text-ui-strong-weight); }
 /* Text form: the view's digest, the same facts as the picture, in sentences. */

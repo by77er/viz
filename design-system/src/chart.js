@@ -64,6 +64,26 @@ function fit(values, width, measure) {
   for (let guard = 0; measure(text()) > width && guard < 400; guard++) { const long = v.reduce((a, b) => (b.keep > a.keep ? b : a)); if (v.length > 1) v.pop(); else if (long.keep <= 4) break; else long.keep-- }
   return text()
 }
+/* What the readout shows in `room` pixels. A value and its unit are whole or not there: what is left of a figure that was cut reads as
+   another one ("11.0" of "11.0G"). Everything else gives way to them, in this order: of two series the second; the word before the name;
+   the name and a marker's words, down to nothing, since the ring on the line and the legend's rows name the series too; and the time, form
+   by form (`times`, the longest first), which the legend's head has whole. `wide` measures each part in the face it is written in, and has
+   the gap between two parts and the least room a name that is cut needs for a second series to stay. Returned: the time, the marker's words,
+   and for each series the words before its figure, and the figure. */
+function readoutOf({ times, mark, parts }, room, wide) {
+  const of = (time, mark, shown) => { const w = [time && wide.time(time), mark && wide.words(mark), ...shown.map((p) => wide.words(p.words) + wide.figure(p.figure))].filter(Boolean); return w.reduce((a, b) => a + b, 0) + wide.gap * Math.max(0, w.length - 1) }
+  const say = (p, name, word = '') => ({ words: word + (name && name + ' '), figure: p.figure }), named = (p) => p.word + ': '
+  const cut = (text, width) => { const s = width > 0 ? fit([text], width, wide.words) : ''; return s && wide.words(s) <= width ? s : '' }
+  if (parts.length > 1) { // the shorter name takes what it needs, at most half; the longer one has the rest
+    const left = room - of(times[0], mark, parts.map((p) => say(p, '', named(p) + ' '))), needs = parts.map((p) => wide.words(p.name)), low = Math.min(...needs, left / 2), has = (need) => (need <= low ? low : left - low)
+    if (needs.every((need) => has(need) >= Math.min(need, wide.least))) return { time: times[0], mark, parts: parts.map((p, i) => say(p, cut(p.name, has(needs[i])), named(p))) } }
+  const first = parts[0], bare = first ? [say(first, '')] : [], time = [...times, ''].find((x) => of(x, '', bare) <= room)
+  if (time === undefined) return { time: times.find((x) => of(x, '', []) <= room) ?? '', mark: '', parts: [] }
+  if (!first) return { time, mark: cut(mark, room - of(time, '', []) - wide.gap), parts: [] }
+  const all = [say(first, first.name, named(first))]; if (of(time, mark, all) <= room) return { time, mark, parts: all }
+  const name = cut(first.name, room - of(time, mark, [say(first, '', ' ')]))
+  return name ? { time, mark, parts: [say(first, name)] } : { time, mark: cut(mark, room - of(time, '', bare) - wide.gap), parts: bare }
+}
 /* A value that can be drawn and compared: not a gap, not NaN, not infinite. A result may hold the others ("0 / 0", "1 / 0"): they are
    written as they came and not drawn. */
 const isNumber = (x) => x != null && x - x === 0
@@ -156,7 +176,7 @@ function tickFormat({ bottom, top, step }) {
      value(raw)     the words;
      dec(raw)       how many decimals they have;
      column(raws)   for a column of figures: what each lacks after its point (".00"), which the column holds free after it (`data-pad`), so
-                    that the points stand under each other;
+                    that the points stand under each other; what is no number has no point and stands at the column's edge, under its head;
      reach(lo, hi, tiny, under)  values whose words are the widest of all from `lo` to `hi` that are zero or at least `tiny` in size, by which
                     a column's width is known before any of them is shown; `under` is the largest below 100%, where that matters. */
 function figureFormat(scale, whole = false) {
@@ -175,7 +195,7 @@ function figureFormat(scale, whole = false) {
     if (a >= 1e15) return minus + exponent(a, 2) + scale.letter
     if (percent && a >= 99.9995 && a < 100) return (v < 0 ? '< ' : '> ') + minus + '99.999'
     return minus + digits(v, dec(raw)) + (raw === 0 ? '' : scale.letter) }
-  const column = (raws) => { let most = 0; for (const raw of raws) most = Math.max(most, dec(raw)); const all = most ? '.' + '0'.repeat(most) : ''; return (raw) => (raw == null ? '' : all.slice(dec(raw) && dec(raw) + 1) + (isNumber(raw) && raw !== 0 ? '' : scale.letter)) }
+  const column = (raws) => { let most = 0; for (const raw of raws) most = Math.max(most, dec(raw)); const all = most ? '.' + '0'.repeat(most) : ''; return (raw) => (!isNumber(raw) ? '' : all.slice(dec(raw) && dec(raw) + 1) + (raw !== 0 ? '' : scale.letter)) }
   const reach = (lo, hi, tiny, under = hi) => [lo, hi, under, ...(tiny < Infinity ? [...(hi > 0 ? [tiny] : []), ...(lo < 0 ? [-tiny] : [])] : [])]
   return { value, dec, column, reach }
 }
@@ -389,7 +409,7 @@ function vzChart(root, spec, options = {}) {
   const view = options.view !== undefined ? options.view : root.dataset.view || 'view', small = root.dataset.size === 'sm'
   const times = clockOf(options.zone, options.now), { clock, day, stamp } = times, nameOf = options.rowName ?? rowName
   const own = view == null ? newMap() : null, colours = () => own ?? loadMap(view), keep = () => own || saveSoon(view)
-  root.innerHTML = '<svg class="vz-plot" tabindex="0" role="group" aria-roledescription="chart"></svg><div class="vz-chart-foot"><div class="vz-readout" aria-hidden="true"></div><span class="vz-sr" role="status"></span><div class="vz-controls" data-size="sm"><button class="vz-button" data-size="sm" data-zoom="in">Zoom in</button><button class="vz-button" data-size="sm" data-zoom="out">Zoom out</button></div></div><div class="vz-table-wrap"><table class="vz-table vz-legend-table" role="table"><thead></thead><tbody></tbody></table></div><div class="vz-legend-note"></div><div class="vz-probe" aria-hidden="true"><span data-text="micro">0</span><span data-text="small">0</span><span data-text="strong">0</span><span data-text="label">0</span><span class="vz-num">0</span></div>'
+  root.innerHTML = '<svg class="vz-plot" tabindex="0" role="group" aria-roledescription="chart"></svg><div class="vz-chart-foot"><div class="vz-readout" aria-hidden="true"></div><span class="vz-sr" role="status"></span><div class="vz-controls" data-size="sm"><button class="vz-button" data-size="sm" data-zoom="in">Zoom in</button><button class="vz-button" data-size="sm" data-zoom="out">Zoom out</button></div></div><div class="vz-table-wrap"><table class="vz-table vz-legend-table" role="table"><thead></thead><tbody></tbody></table></div><div class="vz-legend-note"></div><div class="vz-probe" aria-hidden="true"><span data-text="micro">0</span><span data-text="small">0</span><span data-text="strong">0</span><span data-text="label">0</span><span class="vz-num">0</span><span class="vz-qty">0</span><b class="vz-qty">0</b></div>'
   const svg = root.querySelector('svg'), readout = root.querySelector('.vz-readout'), live = root.querySelector('.vz-sr'), thead = root.querySelector('thead'), tbody = root.querySelector('tbody'), note = root.querySelector('.vz-legend-note'), legendWrap = root.querySelector('.vz-table-wrap'), table = tbody.parentElement, probe = root.querySelector('.vz-probe')
   let full = null, version = 0
   const st = { t0: 0, t1: 0, filter: null, filterId: 0, picked: new Set(), pickOrder: [], cursor: null, py: null, sort: { col: 'rank', dir: -1 }, open: 0, brush: null, focusRow: 0, emph: null, error: null }
@@ -407,8 +427,8 @@ function vzChart(root, spec, options = {}) {
      whatever a person's own style sheet makes of it. */
   const tokens = () => { if (tok) return tok; const cs = getComputedStyle(root), n = (p) => parseFloat(cs.getPropertyValue(p)) || 0
     const kind = (el) => { const c = getComputedStyle(el), px = (v) => parseFloat(v) || 0, font = `${c.fontWeight} ${c.fontSize} ${c.fontFamily}`, letter = px(c.letterSpacing), word = px(c.wordSpacing); return { id: font + '|' + letter + '|' + word, font, letter, word, lh: px(c.lineHeight) } }
-    const space = Object.fromEntries(['half', 1, 2, 3, 4, 6, 8, 12].map((k) => [k, n('--space-' + k)])), [micro, small, strong, label, data] = [...probe.children].map(kind)
-    return (tok = { axis: n('--axis'), gutter: n('--label-gutter'), stroke: n('--stroke'), strip: n('--strip'), sp: (k) => space[k], micro, small, strong, label, data }) }
+    const space = Object.fromEntries(['half', 1, 2, 3, 4, 6, 8, 12].map((k) => [k, n('--space-' + k)])), [micro, small, strong, label, data, figure, time] = [...probe.children].map(kind)
+    return (tok = { axis: n('--axis'), gutter: n('--label-gutter'), stroke: n('--stroke'), strip: n('--strip'), sp: (k) => space[k], micro, small, strong, label, data, figure, time }) }
   function setSpec(next) { spec = next; const n = spec.series.length ? spec.series[0].values.length : 1; full = { t0: spec.t0, t1: spec.t0 + (n - 1) * spec.step }; st.t0 = full.t0; st.t1 = full.t1; st.cursor = null; version++ }
   setSpec(spec)
 
@@ -566,7 +586,7 @@ function vzChart(root, spec, options = {}) {
   const nameHead = (byLast) => (g.nameKeys.length && g.m.names.order.length > 1 ? 'Series (' + g.nameKeys.join(' · ') + ')' : 'Series') + (byLast ? ', by last value' : '')
   function legend(reuse) { // reuse: a draw (a new result, a new range) may keep what is already written; a sort or Show more writes afresh
     const t = tokens(), m = g.m, fmt = m.fmt
-    const legendW = sizes.legendW, narrow = legendW < 640
+    const legendW = sizes.legendW, narrow = legendW < 640, beside = t.sp(2) * 3 + t.sp(3) // what stands beside a name in its cell: the cell's padding, the swatch and the gap after it
     const cols = [['name', 'Series', 0], ['last', 'Last', 1], ['min', 'Min', 2], ['max', 'Max', 2]].filter((c) => !(narrow && c[2] === 2))
     // What each column holds free after a figure, so that decimal points are in line. Last can show any figure of the window (the crosshair),
     // so it and its width are made for the widest of them, and moving the crosshair never moves a column; Min and Max are what they are.
@@ -587,7 +607,7 @@ function vzChart(root, spec, options = {}) {
     const colsHtml = '<colgroup>' + cols.map(([c, label]) => (c === 'name' ? '<col>' : `<col style="width:${Math.ceil(Math.max(widest(c), headW(c, label)) + t.sp(4))}px">`)).join('') + '</colgroup>', headHtml = '<tr role="row">' + cols.map(([c, label, pr]) => `<th role="columnheader" class="vz-label${c === 'name' ? '' : ' vz-right'}"${pr === 2 ? ' data-priority="2"' : ''} data-col="${c}"><button class="vz-sort" data-col="${c}">${esc(c === 'last' ? atHead() : label)}</button></th>`).join('') + '</tr>'
     if (afresh || colsHtml !== written.cols) { table.querySelector('colgroup')?.remove(); thead.insertAdjacentHTML('beforebegin', colsHtml); written.cols = colsHtml }
     if (afresh || headHtml !== written.head) { thead.innerHTML = headHtml; written.head = headHtml }
-    const numW = cols.slice(1).reduce((w, [c, label]) => w + Math.ceil(Math.max(widest(c), headW(c, label)) + t.sp(4)), 0), nameW = Math.max(t.sp(12), legendW - numW - t.sp(12))
+    const numW = cols.slice(1).reduce((w, [c, label]) => w + Math.ceil(Math.max(widest(c), headW(c, label)) + t.sp(4)), 0), nameW = Math.max(t.sp(12), legendW - numW - beside)
     // every row shows the same labels: the most that fit on all of them. Measured in the weight of a chosen row, the wider one.
     const widestName = (k) => { const keys = m.names.order.slice(0, k); return m.listed.reduce((w, s) => Math.max(w, measure(keys.map((q) => s.labels[q] ?? '').join(' · '), t.strong)), 0) }
     let shownKeys = m.names.order.length, longest = widestName(shownKeys); while (shownKeys > 1 && longest > nameW) longest = widestName(--shownKeys)
@@ -660,8 +680,10 @@ function vzChart(root, spec, options = {}) {
     const mk = (spec.markers || []).find((k) => Math.abs(k.t - (spec.t0 + (m.i0 + i) * spec.step)) <= spec.step / 2)
     const who = (s) => (s.slot || g.vis.picked.includes(s) ? '' : 'Other, ') + (s.labels[g.m.names.order[0]] ?? '')
     const parts = []; if (near) parts.push(['nearest', near]); if (top && (!near || top !== near) && (lastW >= 640 || !near)) parts.push(['highest', top])
-    const fixed = measure(when + (mk ? '  ' + mk.label : '') + parts.map(([w, s]) => '  ' + w + ': ' + words(valueAt(s, i))).join(''), t.small), room = Math.max(t.sp(12), sizes.readW - fixed - t.sp(3) * (parts.length + 1)) / Math.max(1, parts.length)
-    readout.innerHTML = `<b class="vz-qty">${when}</b>` + (mk ? `<span>${esc(mk.label)}</span>` : '') + parts.map(([w, s]) => `<span>${w}: ${esc(fit([who(s)], room, (q) => measure(q, t.small)))} <span class="vz-qty">${esc(words(valueAt(s, i)))}</span></span>`).join('')
+    const forms = [...new Set([when, timeAt(i, false), clock(spec.t0 + (m.i0 + i) * spec.step)])] // the time whole, without its seconds, without its date
+    const shown = readoutOf({ times: forms, mark: mk ? mk.label : '', parts: parts.map(([word, s]) => ({ word, name: who(s), figure: words(valueAt(s, i)) })) }, sizes.readW,
+      { time: (q) => measure(q, t.time), words: (q) => measure(q, t.small), figure: (q) => measure(q, t.figure), gap: t.sp(3), least: t.sp(12) })
+    readout.innerHTML = (shown.time && `<b class="vz-qty">${shown.time}</b>`) + (shown.mark && `<span>${esc(shown.mark)}</span>`) + shown.parts.map((p) => `<span>${esc(p.words)}<span class="vz-qty">${esc(p.figure)}</span></span>`).join('')
     // announced from the keyboard at once, from a pointer only after it rests 500 ms
     const say = () => { live.textContent = when + (mk ? ', ' + mk.label : '') + parts.map(([w, s]) => `, ${w} ${who(s)} ${words(valueAt(s, i))}`).join('') }
     clearTimeout(liveTimer); if (fromKey) say(); else liveTimer = setTimeout(say, 500)
@@ -741,4 +763,4 @@ function vzChart(root, spec, options = {}) {
     figures() { const m = g.m, f = m.fmt; return m.listed.map((s) => ({ key: s.key, names: Object.values(s.labels), slot: s.slot, last: f.value(s.last), min: f.value(s.min), max: f.value(s.max) })) } }
 }
 
-export { vzChart, key as seriesKey, startColours, copyColours, clockOf, durationWords, rowName, byRank, assignSeries, newMap, slotOf, recolour, legendActions, distinguish, fit, valueTicks, scaleUnit, scaleFacts, shareScales, tickFormat, figureFormat, quantity, chartModel, drawnSet, otherNote, chartFacts, textLines, seriesName }
+export { vzChart, key as seriesKey, startColours, copyColours, clockOf, durationWords, rowName, byRank, assignSeries, newMap, slotOf, recolour, legendActions, distinguish, fit, readoutOf, valueTicks, scaleUnit, scaleFacts, shareScales, tickFormat, figureFormat, quantity, chartModel, drawnSet, otherNote, chartFacts, textLines, seriesName }

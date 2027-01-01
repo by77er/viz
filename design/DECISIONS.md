@@ -7446,6 +7446,8 @@ for several results together; a chart takes that scale with its result or later 
 tick on its threshold only for a step the threshold is a whole number of, and no words longer than its
 gutter. The app formats no value a chart shows: its tables, texts and monitors use the same functions
 (`app/src/charts/spec.ts`), and it no longer scales, copies or renames a result for the chart.
+In the readout under the plot a figure and its unit are whole or not there. What else the line would say gives way in a fixed
+order: of two series the second, the word "nearest:", the name, then of the time its seconds, its date and the rest (`readoutOf`).
 
 **Alternatives.** (a) One precision for all figures of a chart, taken from the step of its axis, as through
 version 9: the largest series decided how much of the smallest was left. The readability review measured it:
@@ -7458,7 +7460,11 @@ all samples in place of the last ones: the figures compared are the last ones. (
 scales, the chart formats, as before: the app copied 144,000 values to turn a ratio into per cent, two
 functions chose units, and the chart called 2 GB on an axis in GiB "2,147,483,648". (g) Figures padded with
 no-break spaces to line up: they are copied, read out and searched with the cell; the room is made by the
-style sheet instead (`data-pad`).
+style sheet instead (`data-pad`). For the readout: (h) let the line be cut at its end, as through version 9: with three digits
+and seconds in the time, that was the figure on every phone, and "11.0G" read "11.0" (the design review's blocker); (i) a line of its own under
+the buttons at phone width: 20 px more on every chart of a phone, empty while nobody reads, and not needed down to 320 px; (j) the
+seconds before the name: where there is no room for both, the legend's head has the seconds, but the ring and the legend's rows name the series too, and
+the time is what a reader passes on.
 
 **Why.** People come to a legend to compare. Figures that are equal although the values are not are wrong
 answers without a sign that something is missing.
@@ -7477,9 +7483,9 @@ of the legend is written only where it changed; the colours of a view are saved 
 SVG and stays the same picture, but for places rounded to a tenth of a pixel. (2) `vz-progress` goes in the frame that shows
 what was waited for. The rule that it stays at least 300 ms once shown is taken out of the system. (3) The exception that
 would have let a result of 37 to 200 series miss the budget (`design-system/reviews/chart-speed/second-review.md`) never took effect,
-since its conditions were never all met. It lapses on 2026-12-31, as it was written to, and is not prolonged: with 200 series the
-chart stands still 59 and 68 ms after the last byte on a desktop (`main` 69 and 77) and 40 and 43 ms on a phone (`main` 130 and 131), at the 75th percentile of 20 runs, in two sessions each.
-That was measured on a quicker machine than the one the exception was written on; there, in the same proportion, a desktop would be at the limit (97 to 107 ms, modelled).
+since its conditions were never all met. It lapsed on 2026-12-31, as it was written to, and is not prolonged: with 200 series the
+chart stands still 54 to 68 ms after the last byte on a desktop (`main` 68 to 77, three sessions) and 40 and 43 ms on a phone (`main` 130 and 131, two sessions), at the 75th percentile of 20 runs.
+That was measured on a quicker machine than the one the exception was written on; there, in the same proportion, a desktop would be at the limit (95 to 106 ms, modelled).
 
 **Alternatives.** For (1): (a) a canvas for the lines: it is drawn on the main thread all the same, and loses the style
 sheet, forced colours and the marks a test or a person's own style can reach; (b) a worker that reads and draws: the matrix

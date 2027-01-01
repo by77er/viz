@@ -22,8 +22,8 @@
 //           swapped, a layer outside the order, a z-index written in a script's style object and a style attribute
 //   G1-G21  the chart as a module (chart-v10, D118): a preview nobody rebuilt after its source changed, and each promise of the chart's
 //           interface broken: its words, its zone, what it tells the page, whose the colours are, an error's element, a chart taken away
-//   F1-F40  figures, the scale and the value axis (chart-v10, D118b): each rule of the Chart README's "Unit", "Value axis" and "Numbers"
-//           broken, what a page may set from outside, and the widths that keep points in line
+//   F1-F47  figures, the scale and the value axis (chart-v10, D118b): each rule of the Chart README's "Unit", "Value axis" and "Numbers"
+//           broken, what a page may set from outside, the widths that keep points in line, and what gives way in the readout
 //   P1-P9   the words round the plot (chart-v10): their size, the unit's place over the top tick, what is said and what is not, the zone of
 //           a text that is read elsewhere, an interval's words, no unit after "+Inf", and the colours that stay when the system replaces the page's
 //   H1-H6   harmless edits (everything must pass)
@@ -333,6 +333,13 @@ export const corpus = [
   { id: 'F38', what: 'a new scale shows the whole range again and takes the crosshair away', run: 'page', edit: chart("spec = { ...spec, scale }; version++; draw() }", "setSpec({ ...spec, scale }); draw() }") },
   { id: 'F39', what: "a person's own letter spacing not measured: names and figures cut", run: 'page', edit: chart("ctx.measureText(text).width + kind.letter * text.length", "ctx.measureText(text).width") },
   { id: 'F40', what: "a person's own style sheet that arrives later is not noticed", run: 'page', edit: chart("sized.observe(svg); sized.observe(probe)", "sized.observe(svg)") },
+  { id: 'F41', what: "the readout's figure measured in another face than it is written in: on a phone its end is cut and 11.0G reads 11.0", run: 'page', edit: chart("figure: (q) => measure(q, t.figure)", "figure: (q) => measure(q, t.micro) * 0.8") },
+  { id: 'F42', what: "the readout's name is whole whatever the room: the figure after it is pushed out", run: 'chart', edit: chart("return s && wide.words(s) <= width ? s : ''", "return s") },
+  { id: 'F43', what: 'the time keeps its seconds and its date: the figure has no time at all on a small phone', run: 'page', edit: chart("const forms = [...new Set([when, timeAt(i, false), clock(spec.t0 + (m.i0 + i) * spec.step)])]", "const forms = [when]") },
+  { id: 'F44', what: 'a readout of two series that have no room keeps both, with their names cut to nothing', run: 'chart', edit: chart("if (needs.every((need) => has(need) >= Math.min(need, wide.least))) return", "if (left >= 0) return") },
+  { id: 'F45', what: '"+Inf" stands where a whole number would: left of every figure, beside the next column', run: 'chart', edit: chart("return (raw) => (!isNumber(raw) ? '' :", "return (raw) => (raw == null ? '' :") },
+  { id: 'F46', what: 'a label dropped from the legend although it fits', run: 'page', edit: chart("legendW - numW - beside)", "legendW - numW - t.sp(12))") },
+  { id: 'F47', what: "the legend has the edge of a table that scrolls: in forced colours a bar alone at the panel's far side", run: 'page', edit: css(".vz-chart > .vz-table-wrap { border-right: 0; animation: none; }", "") },
   // ---- the words round the plot ----
   { id: 'P1', what: 'micro at 11 px again', edit: file('project/tokens.json', '"name": "micro",\n            "fontSize": "12px"', '"name": "micro",\n            "fontSize": "11px"'), all: [/micro is 11px/] },
   { id: 'P2', what: 'the unit lies on the top tick', run: 'page', edit: chart("word = T - t.sp(3)", "word = T - t.sp(2) - 2") },

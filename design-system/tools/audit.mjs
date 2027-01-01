@@ -134,7 +134,7 @@ function audit({ coarse, words }) {
       // the box that clips this text, and whether the text is cut on purpose or reachable by scrolling
       let purposely = false, clipBoxes = [], cellOf = null
       for (let x = el; x && x !== document.documentElement; x = x.parentElement) { const s = cs(x)
-        if (s.textOverflow === 'ellipsis' || x.matches('.vz-cut > :first-child, .vz-readout')) { purposely = true; break } // cut with an ellipsis, or a readout fitted by measuring
+        if (s.textOverflow === 'ellipsis' || x.matches('.vz-cut > :first-child')) { purposely = true; break } // cut with an ellipsis
         if (clips(x) && x !== document.body) { if (scrolls(x) && !foldTable(el) && x.scrollWidth > x.clientWidth + 1) { purposely = true; break } clipBoxes.push(x) }
         else if (/^(TD|TH)$/.test(x.tagName) && !cellOf) cellOf = x } // a cell does not clip, but a word outside it lies over its neighbour
       if (purposely) continue

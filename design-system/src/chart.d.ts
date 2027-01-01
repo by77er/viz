@@ -237,6 +237,8 @@ export function chartFacts(model: ChartModel, drawn: Record<string, any>, spec: 
 export function textLines(model: ChartModel, drawn: Record<string, any>, facts: Record<string, any>, spec: ChartSpec, o: { title: string; error?: string | null; clock?: ChartClock }): string[]
 export function seriesName(model: ChartModel, series: Record<string, any>): string
 export function fit(values: readonly string[], width: number, measure: (text: string) => number): string
+/** What the readout shows in `room` pixels: a value and its unit are whole or not there, and the rest gives way to them (the Chart README, "Crosshair"). */
+export function readoutOf(what: { times: readonly string[]; mark: string; parts: readonly { word: string; name: string; figure: string }[] }, room: number, wide: { time: (text: string) => number; words: (text: string) => number; figure: (text: string) => number; gap: number; least: number }): { time: string; mark: string; parts: { words: string; figure: string }[] }
 export interface ChartClock {
   clock(at: number, seconds?: boolean): string
   stamp(at: number, long?: boolean, seconds?: boolean): string

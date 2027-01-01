@@ -42,13 +42,14 @@ version, 4x CPU on the phone, nothing else running. Each figure is the 75th perc
 | `phone2`, phone, 23:43, 239 ms | 37 (35, 40) | 32 (31, 39) | 131 (128, 133) | **43** (41, 49) | 65, 67 |
 | `desk3`, desktop, 00:03, 233 ms | 44 (42, 56) | 39 (37, 44) | 69 (66, 77) | **59** (56, 66) | 53, 55 |
 | `phone3`, phone, 00:22, 239 ms | 35 (33, 37) | 29 (28, 36) | 130 (126, 132) | **40** (39, 43) | 63, 62 |
+| `desk4`, desktop, 01:51, 245 ms | 55 (47, 63) | 45 (43, 52) | 68 (66, 74) | **54** (51, 93) | 52, 53 |
 
-- **The budget is met at 36 and at 200 series, on both**, by the session rule (two sessions on a row, at least 30 minutes apart, that agree: `../chart-speed/third-review.md`): `desk2` and `desk3`, `phone2` and `phone3`.
-  `phone2`, `desk3` and `phone3` measured this build. `desk2` measured the one before its last change, one selector in the style sheet that only matters while a page scrolls.
+- **The budget is met at 36 and at 200 series, on both**, by the session rule (two sessions on a row, at least 30 minutes apart, that agree: `../chart-speed/third-review.md`): `desk2` and `desk3`, `phone2` and `phone3`, and again `desk4`.
+  `desk4` measured this build. `phone2`, `desk3` and `phone3` measured the one before the repairs of the design review, `desk2` the one before that, which lacks one selector in the style sheet that only matters while a page scrolls.
 - `desk1` and `phone1` are of an earlier build (2d5e54aa) and decide nothing here. On that one the waiting line still outlived the answer: on the phone that is the difference between 128 and 43 ms. In `desk1` only 5 and 6 of the 20 runs at 36 series had the machine to themselves.
-- **On a slower machine the desktop is at the limit.** This one is quicker than the one the earlier sessions were made on: its calibration reads 232 to 243 ms, theirs 321 to 469, and `main` reads 63 to 77 ms at 200 series where it read 118 to 121. In the same proportion this version
-  would read 97 to 107 ms there on a desktop (modelled, not measured); on a phone it takes a third of `main`'s time.
-- From chart to table takes what it took, 55 to 67 ms.
+- **On a slower machine the desktop is at the limit.** This one is quicker than the one the earlier sessions were made on: its calibration reads 232 to 245 ms, theirs 321 to 469, and `main` reads 63 to 77 ms at 200 series where it read 118 to 121. In the same proportion this version
+  would read 95 to 106 ms there on a desktop (modelled, not measured); on a phone it takes a third of `main`'s time.
+- From chart to table takes what it took, 53 to 67 ms.
 
 What the change did, step by step, was looked at with `tools/setdata.mjs` (one chart alone in a page, one result after another) and `../chart-speed/tools/profile.cjs --frames`. The second one found what the first could not: on a phone with 200 series the
 chart was painted 41 ms after the last byte and the panel was still only 80 to 100 ms later, when the waiting line left.
@@ -67,10 +68,16 @@ chart was painted 41 ms after the last byte and the panel was still only 80 to 1
 
 ## Checks
 
-- **The system's own.** `npm run check`: 895 of 895, no literal value, and the rendered audit of 31 previews without a finding. Its tests that need no page 222 of 222, those in a page 20 of 20 (GitHub's runners, 123bace0).
+After the repairs of the design review, here, 2027-01-01:
+
+- **The system's own.** `npm run check`: 895 of 895, no literal value, and the rendered audit of 31 previews without a finding. Its tests that need no page 228 of 228, those of the chart in a page 22 of 22.
+- **The regression corpus**: the 7 new edits (F41 to F47) and the 4 older ones about the same lines (F29, F34, F35, F39) are caught, 11 of 11.
+
+Before those repairs:
+
+- **The whole corpus**, then 273 edits, on GitHub's runners: each of the 265 that must be caught is, and the 8 that must pass do. A first run over the whole (a1daba17) let three pass; the two tests and the style rule they showed wanting were repaired, and those edits with the others that
+  need a page were run again (123bace0). All 280 edits still apply to the files as they are.
 - **The audit of every page**, in full: no finding (123bace0).
-- **The regression corpus**, all 273 edits on GitHub's runners: each of the 265 that must be caught is, and the 8 that must pass do. A first run over the whole (a1daba17) let three pass; the two tests and the style rule they showed wanting were repaired, and those edits with the others that
-  need a page were run again (123bace0).
 - **The application's suites in Chromium** (b04e4ac2; afterwards two rules of the style sheet and one of the axis changed, so they run again with the pull request): app 159, dashboards 130, monitors 88, keys 135, layers 212, errors 14, prod 24, spacing 479 checks, none failed.
 
 ## Not done
